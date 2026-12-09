@@ -13,7 +13,12 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from .data import SeasonData, load_availability, load_historical_availability
+from .data import (
+    SeasonData,
+    load_availability,
+    load_historical_availability,
+    truncate_weeks,
+)
 from .models import (
     DraftContext,
     DraftPick,
@@ -82,9 +87,12 @@ class Engine:
         self.state = state if state is not None else self._initial_state(teams or {})
         self.state.rules = rules
         self._fa_index: dict[int, PlayerCard] = {card.id: card for card in self.state.free_agents}
-        self.schedule = self._build_schedule(list(self.state.teams))
         if weeks is not None:
-            self.schedule = self.schedule[:weeks]
+            # `weeks` is the length of the *season*, not of the matchup
+            # schedule: cutting only the schedule left the season running to the
+            # end of the data, with weeks past the cut playing no matchups.
+            truncate_weeks(self.data, weeks)
+        self.schedule = self._build_schedule(list(self.state.teams))
         self._prior_rank: dict[int, float] | None = None
         self.refresh_statuses()
 
