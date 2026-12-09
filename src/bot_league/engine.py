@@ -373,8 +373,10 @@ class Engine:
             drop_slot = self._owned(team, action.drop)
             if drop_slot is None:
                 return ("rejected", "drop player not owned")
-            if self._is_locked(team, action.drop):
-                return ("rejected", "dropping a locked starter is not implemented in v0")
+            # The lineup is a scoring snapshot frozen at the Monday rollover:
+            # dropping a starter leaves him scoring this week and frees his
+            # roster slot immediately, which is what a weekly-lineup league
+            # does. `_release` keeps `team.lineup` untouched on purpose.
             drop_slot.player = None
         elif self._non_ir_count(team) >= self._non_ir_capacity():
             return ("rejected", "roster full, drop required")
@@ -396,8 +398,6 @@ class Engine:
         slot = self._owned(team, action.player)
         if slot is None:
             return ("rejected", "player not owned")
-        if self._is_locked(team, action.player):
-            return self._queue_drop(team_id, action.player)
         self._release(team, slot)
         return ("applied", None)
 
@@ -425,9 +425,8 @@ class Engine:
             return ("rejected", "no IR slot available")
         ir_slot.player = action.player
         slot.player = None
-        for lineup_slot, player_id in list(team.lineup.items()):
-            if player_id == action.player:
-                team.lineup.pop(lineup_slot)
+        # Moving to IR is a roster move; the week's scoring is frozen, so the
+        # lineup snapshot keeps him until the next rollover.
         return ("applied", None)
 
     def _apply_activate_from_ir(
@@ -450,8 +449,158 @@ class Engine:
                 return ("rejected", "drop player not owned")
             if slot_position(drop_slot.slot) == "IR":
                 return ("rejected", "cannot drop an IR player")
-            if self._is_locked(team, action.drop):
-                return ("rejected", "cannot drop a locked starter")
+            self._release(team, drop_slot)
+        free = next(
+            (
+                candidate
+                for candidate in team.roster
+                if candidate.player is None and slot_position(candidate.slot) != "IR"
+            ),
+            None,
+        )
+        if free is None:
+            return ("rejected", "no non-IR slot; provide drop")
+        slot.player = None
+        if not self._place(team, action.player):
+            slot.player = action.player
+            return ("rejected", "no compatible non-IR slot")
+        return ("applied", None)
+
+    def _release(self, team: TeamState, slot: Slot) -> None:
+        player_id = slot.player
+        slot.player = None
+        if player_id is not None and player_id in self.data.players:
+            card = self._card(player_id)
+            self.state.free_agents.append(card)
+            self._fa_index[player_id] = card
+
+    def apply_action(self, team_id: str, action: Any) -> tuple[str, str | None]:
+        if isinstance(action, Pickup):
+            return self._apply_pickup(team_id, action)
+        if isinstance(action, Drop):
+            return self._apply_drop(team_id, action)
+        if isinstance(action, PlaceOnIR):
+            return self._apply_place_on_ir(team_id, action)
+        if isinstance(action, ActivateFromIR):
+            return self._apply_activate_from_ir(team_id, action)
+        if isinstance(action, ProposeTrade):
+            return self._apply_propose_trade(team_id, action)
+        return ("rejected", f"unsupported action {type(action).__name__}")
+
+    def _owned(self, team: TeamState, player_id: int) -> Slot | None:
+        for slot in team.roster:
+            if slot.player == player_id:
+                return slot
+        return None
+
+    def _non_ir_count(self, team: TeamState) -> int:
+        return sum(
+            1 for slot in team.roster if slot.player is not None and slot_position(slot.slot) != "IR"
+        )
+
+    def _non_ir_capacity(self) -> int:
+        return sum(count for pos, count in self.rules.roster.items() if pos != "IR")
+
+    def _slot_of(self, team: TeamState, player_id: int) -> str | None:
+        for slot in team.roster:
+            if slot.player == player_id:
+                return slot.slot
+        return None
+
+    def _is_locked(self, team: TeamState, player_id: int) -> bool:
+        slot_id = self._slot_of(team, player_id)
+        if slot_id is None or slot_id not in active_slots(self.rules.roster):
+            return False
+        return team.lineup.get(slot_id) == player_id
+
+    def _apply_pickup(self, team_id: str, action: Pickup) -> tuple[str, str | None]:
+        team = self.state.teams[team_id]
+        card = self._fa_index.get(action.add)
+        if card is None:
+            return ("rejected", "player is not a free agent")
+        drop_slot: Slot | None = None
+        if action.drop is not None:
+            if action.drop in team.pending_in or action.drop in team.pending_out:
+                return ("rejected", "player is frozen in a pending trade")
+            drop_slot = self._owned(team, action.drop)
+            if drop_slot is None:
+                return ("rejected", "drop player not owned")
+            # The lineup is a scoring snapshot frozen at the Monday rollover:
+            # dropping a starter leaves him scoring this week and frees his
+            # roster slot immediately, which is what a weekly-lineup league
+            # does. `_release` keeps `team.lineup` untouched on purpose.
+            drop_slot.player = None
+        elif self._non_ir_count(team) >= self._non_ir_capacity():
+            return ("rejected", "roster full, drop required")
+
+        slot = self._find_slot(team, card)
+        if slot is None:
+            if drop_slot is not None:
+                drop_slot.player = action.drop
+            return ("rejected", "no compatible slot")
+        slot.player = action.add
+        self.state.free_agents = [c for c in self.state.free_agents if c.id != action.add]
+        del self._fa_index[action.add]
+        return ("applied", None)
+
+    def _apply_drop(self, team_id: str, action: Drop) -> tuple[str, str | None]:
+        team = self.state.teams[team_id]
+        if action.player in team.pending_in or action.player in team.pending_out:
+            return ("rejected", "player is frozen in a pending trade")
+        slot = self._owned(team, action.player)
+        if slot is None:
+            return ("rejected", "player not owned")
+        self._release(team, slot)
+        return ("applied", None)
+
+    def _apply_place_on_ir(self, team_id: str, action: PlaceOnIR) -> tuple[str, str | None]:
+        team = self.state.teams[team_id]
+        if action.player in team.pending_in or action.player in team.pending_out:
+            return ("rejected", "player is frozen in a pending trade")
+        slot = self._owned(team, action.player)
+        if slot is None:
+            return ("rejected", "player not owned")
+        if slot_position(slot.slot) == "IR":
+            return ("rejected", "player is already on IR")
+        info = self.data.players.get(action.player)
+        if info is None or info.status != "ir":
+            return ("rejected", "player is not on IR status")
+        ir_slot = next(
+            (
+                candidate
+                for candidate in team.roster
+                if candidate.player is None and slot_position(candidate.slot) == "IR"
+            ),
+            None,
+        )
+        if ir_slot is None:
+            return ("rejected", "no IR slot available")
+        ir_slot.player = action.player
+        slot.player = None
+        # Moving to IR is a roster move; the week's scoring is frozen, so the
+        # lineup snapshot keeps him until the next rollover.
+        return ("applied", None)
+
+    def _apply_activate_from_ir(
+        self, team_id: str, action: ActivateFromIR
+    ) -> tuple[str, str | None]:
+        team = self.state.teams[team_id]
+        if action.player in team.pending_in or action.player in team.pending_out:
+            return ("rejected", "player is frozen in a pending trade")
+        slot = self._owned(team, action.player)
+        if slot is None or slot_position(slot.slot) != "IR":
+            return ("rejected", "player is not on IR")
+        info = self.data.players.get(action.player)
+        if info is None or info.status == "ir":
+            return ("rejected", "player is still injured")
+        if action.drop is not None:
+            if action.drop == action.player:
+                return ("rejected", "cannot drop the player being activated")
+            drop_slot = self._owned(team, action.drop)
+            if drop_slot is None:
+                return ("rejected", "drop player not owned")
+            if slot_position(drop_slot.slot) == "IR":
+                return ("rejected", "cannot drop an IR player")
             self._release(team, drop_slot)
         free = next(
             (

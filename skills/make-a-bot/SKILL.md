@@ -116,8 +116,10 @@ d'appliquer les poids de `ctx.league.rules.scoring`.
    slot.
 3. **Un joueur ne peut entrer que dans un slot libre compatible**, ou prendre la
    place du joueur retiré. Un troisième gardien n'a nulle part où aller.
-4. **Dropper un titulaire est refusé.** Ne propose que des joueurs de banc ou
-   d'IR dans `drop`.
+4. **Dropper un titulaire marche**, mais la lineup est un instantané de scoring :
+   le joueur quitte ton roster tout de suite et continue de marquer jusqu'au
+   lundi. Pratique pour libérer un slot en cours de semaine, inutile pour
+   remplacer un titulaire blessé avant le rollover.
 5. **Minimum de gardiens** : moins de 3 apparitions dans la semaine et la
    contribution des gardiens tombe à zéro. Deux gardiens qui ne jouent pas
    coûtent la semaine entière.

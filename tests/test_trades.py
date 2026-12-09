@@ -114,28 +114,33 @@ def test_bench_drop_is_immediate(tmp_path):
     assert any(card.id == player_id for card in engine.state.free_agents)
 
 
-def test_locked_starter_drop_is_queued_until_rollover(tmp_path):
+def test_locked_starter_drop_applies_now_and_keeps_scoring(tmp_path):
+    """A weekly lineup is a scoring snapshot: the drop frees the roster slot
+    immediately, the player keeps scoring until the rollover."""
     engine = build(tmp_path)
     alpha = engine.state.teams["alpha"]
     player_id = alpha.lineup["C1"]
+    before = alpha.week_skater_points
 
     status, reason = engine.apply_action("alpha", Drop(player=player_id))
 
-    assert status == "queued", reason
-    assert owns(alpha, player_id)
-    assert player_id in alpha.pending_out
-
-    again, _ = engine.apply_action("alpha", Drop(player=player_id))
-    assert again == "rejected"
-
-    engine.apply_queued()
-
+    assert status == "applied", reason
     assert not owns(alpha, player_id)
-    trade = engine.state.trades[-1]
-    assert trade.kind == "drop"
-    assert trade.status == TradeStatus.applied
-    assert player_id not in alpha.pending_out
     assert any(card.id == player_id for card in engine.state.free_agents)
+    # The frozen lineup still carries him, so his games keep counting this week.
+    assert player_id in alpha.lineup.values()
+    assert alpha.week_skater_points == before
+
+
+def test_a_starter_drop_frees_the_roster_slot(tmp_path):
+    engine = build(tmp_path)
+    alpha = engine.state.teams["alpha"]
+    player_id = alpha.lineup["C1"]
+    free_before = sum(1 for slot in alpha.roster if slot.player is None)
+
+    engine.apply_action("alpha", Drop(player=player_id))
+
+    assert sum(1 for slot in alpha.roster if slot.player is None) == free_before + 1
 
 
 def test_pending_trade_scores_for_old_team_then_applies_at_rollover(tmp_path):

@@ -54,16 +54,20 @@ si la table `yahoo_players` est présente, sinon la position NHL du joueur
   est **verrouillé** jusqu'au lundi suivant.
 - Chaque jour, le moteur règle les matchs de la journée et laisse les bots agir
   (3 tours par jour, 5 le lundi).
-- Un joueur ajouté en milieu de semaine ne compte donc qu'à partir du lundi
-  suivant. C'est le point le plus souvent mal modélisé.
+- Un joueur ajouté en milieu de semaine ne compte qu'à partir du lundi suivant.
+  À l'inverse, un joueur retiré (drop, IR) continue de marquer jusqu'au lundi :
+  le scoring est figé, seul le roster bouge. C'est le point le plus souvent mal
+  modélisé.
 
 ## Transactions
 
 - **Acquisition** : un joueur libre, avec ou sans drop. Instantané. Un joueur ne
   peut entrer que dans un slot libre compatible, ou prendre la place du joueur
   retiré.
-- **Drop** : un joueur du banc ou de l'IR. Retirer un **titulaire** est refusé
-  (« dropping a locked starter is not implemented »).
+- **Drop** : n'importe quel joueur du roster, y compris un titulaire. Il quitte
+  ton équipe immédiatement, mais la **lineup de la semaine est un instantané de
+  scoring figé au lundi** : ses points continuent de compter pour toi jusqu'au
+  rollover suivant. Même règle pour un joueur placé sur IR en cours de semaine.
 - **IR** : on peut placer un joueur blessé sur IR et activer un joueur guéri.
   Un slot IR n'accepte que les joueurs éligibles IR.
 - **Échanges** : une proposition par équipe et par jour. Instantané si seuls des
