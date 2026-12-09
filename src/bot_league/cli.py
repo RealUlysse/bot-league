@@ -516,13 +516,6 @@ def build_parser() -> argparse.ArgumentParser:
     fetch.add_argument("--sha256", default=None)
     fetch.set_defaults(func=cmd_fetch_data)
 
-    audit_bot = sub.add_parser(
-        "audit-bot", help="scan a bot's own source; nothing leaves your machine"
-    )
-    audit_bot.add_argument("--module", required=True, help="module:Classe of your bot")
-    audit_bot.add_argument("--out", default=None, help="write the JSON verdict here")
-    audit_bot.set_defaults(func=cmd_audit_bot)
-
     sim = sub.add_parser("simulate", help="simulate a full season in memory")
     sim.add_argument("--db", default=os.environ.get("HOCKEY_DB", str(DEFAULT_DB)))
     sim.add_argument("--season", default="2025-26")
@@ -541,24 +534,6 @@ def build_parser() -> argparse.ArgumentParser:
     sim.set_defaults(func=cmd_simulate)
 
     return parser
-
-
-def cmd_audit_bot(args: argparse.Namespace) -> int:
-    """Machine-check a bot's own source, without sending it anywhere."""
-    from .audit import audit, write_report
-
-    report = audit(args.module)
-    if args.out:
-        write_report(report, Path(args.out))
-    print(f"{report.module}: {report.verdict}  ({len(report.files)} files)")
-    print(f"  code_sha256: {report.code_sha256}")
-    if not report.findings:
-        print("  nothing mechanical to review")
-    for finding in report.findings:
-        print(f"  {finding.rule:<8} {finding.file}:{finding.line}  {finding.detail}")
-    if args.out:
-        print(f"  wrote {args.out}")
-    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
