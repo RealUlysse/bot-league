@@ -94,12 +94,24 @@ with Snapshot(ctx.data_path) as snap:
 patineur, `gp, wins, ga, sv, shots_against, shutouts` pour un gardien. À toi
 d'appliquer les poids de `ctx.league.rules.scoring`.
 
-## 4 bis. Pas de réseau
+## 4 bis. Données et réseau
 
-Aucun appel réseau, jamais : pas de `requests`, pas d'`urlopen`, pas de scraping.
-Tout est dans `ctx.data_path` (l'instantané de la saison) ou dans les fichiers
-livrés avec ton bot. Le moteur lève une erreur à la première socket ouverte et
-ton bot est ignoré pour ce tour — ce n'est pas une panne, c'est la règle.
+Ton bot peut **livrer ses propres données** : base SQLite, CSV, JSON, modèle
+sérialisé, table de paramètres. Elles font partie de la soumission et sont figées
+avec le code.
+
+Pendant un appel, tu lis exactement trois choses :
+
+| Source | Accès |
+|---|---|
+| `ctx.data_path` — l'instantané de la saison | lecture seule |
+| les fichiers de ton propre paquet | lecture seule |
+| `ctx.workspace` — ton dossier de travail | lecture et écriture |
+
+Rien d'autre, et **aucun appel réseau** : ni `requests`, ni `urlopen`, ni
+scraping. Le moteur lève une erreur à la première socket ouverte et ton bot est
+ignoré pour ce tour — ce n'est pas une panne, c'est la règle. Les caches que tu
+produis vont dans `ctx.workspace`, jamais dans le dossier courant.
 
 ## 5. Actions possibles
 

@@ -104,25 +104,43 @@ classement, matchups, statuts) et un chemin en lecture seule vers la base de
 faits. Le moteur n'expose **aucune** métrique de valeur : chacun calcule ses
 propres indicateurs.
 
-### Pas d'accès réseau
+### Pas d'accès réseau, et des données livrées avec le bot
 
-Un bot ne fait **aucun appel réseau** : ni site, ni API, ni scraping, ni serveur
-personnel. Tout ce dont il a besoin est dans `ctx.data_path` (l'instantané figé
-de la saison) ou livré dans son propre paquet — un modèle pré-entraîné, un
-fichier de paramètres, c'est permis ; aller le rafraîchir en ligne, non.
+Un bot peut **livrer ses propres données** avec lui : base SQLite, CSV, JSON,
+modèle sérialisé, table de paramètres, peu importe le format. Ces fichiers font
+partie de la soumission, ils sont figés avec le code.
 
-Le moteur pose un garde-fou à chaque appel : toute création de socket,
-connexion ou résolution de nom lève une erreur et le bot est ignoré pour ce tour.
+Ce qui est interdit, c'est de sortir du runtime pour aller chercher quelque
+chose. Pendant un appel, un bot lit exactement trois choses :
+
+| Source | Contenu | Accès |
+|---|---|---|
+| `ctx.data_path` | l'instantané figé de la saison | lecture seule |
+| les fichiers de son propre paquet | son code, et les données qu'il livre | lecture seule |
+| `ctx.workspace` | son dossier de travail | lecture et écriture |
+
+Rien d'autre, et **aucun appel réseau** : ni site, ni API, ni scraping, ni
+serveur personnel. Un modèle pré-entraîné ou une base de référence construite
+hors ligne sont légitimes **s'ils sont livrés avec le bot** ; aller les
+rafraîchir en ligne, lire le fichier d'un autre bot, ou piocher dans le home de
+la machine ne l'est pas.
+
+**Ce que le moteur applique** : à chaque appel, toute création de socket, toute
+connexion et toute résolution de nom lèvent une erreur, et le bot est ignoré
+pour ce tour. **Ce qui reste un contrat** : la partie fichiers. Un bot qui lit
+`/home/...` ne sera pas arrêté par le moteur — il sera disqualifié si on le
+constate, et le journal de la ligue garde la trace de ce que chaque bot a reçu.
+
+La raison n'est pas technique mais sportive : un bot qui lit l'extérieur peut
+voir des résultats avant le moteur, ou dépendre d'un service qui tombe le jour
+du match. La ligue compare des stratégies **sur des données identiques**.
+
 Un hook Python n'étant pas un bac à sable, l'organisateur peut ajouter la
 barrière du noyau :
 
 ```bash
 unshare -rn bot-league tick --league league.db
 ```
-
-Raison : un bot qui lit l'extérieur peut voir des résultats avant le moteur,
-corréler des données privées, ou simplement dépendre d'un service qui tombe le
-jour du match. La ligue compare des stratégies sur des données identiques.
 
 ## Rejouer une saison en local
 
