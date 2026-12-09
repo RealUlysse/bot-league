@@ -240,9 +240,12 @@ class Engine:
 
     def _find_slot(self, team: TeamState, card: PlayerCard) -> Slot | None:
         if card.status == "ir":
-            for slot in team.roster:
-                if slot.player is None and slot_position(slot.slot) == "IR":
-                    return slot
+            # IR first, then the bench: an injured player must never take a
+            # starting slot when a better home exists.
+            for wanted in ("IR", "BN"):
+                for slot in team.roster:
+                    if slot.player is None and slot_position(slot.slot) == wanted:
+                        return slot
         for slot in team.roster:
             if slot.player is not None:
                 continue
@@ -341,20 +344,6 @@ class Engine:
                 return slot
         return None
 
-    def _non_ir_count(self, team: TeamState) -> int:
-        return sum(
-            1 for slot in team.roster if slot.player is not None and slot_position(slot.slot) != "IR"
-        )
-
-    def _non_ir_capacity(self) -> int:
-        return sum(count for pos, count in self.rules.roster.items() if pos != "IR")
-
-    def _slot_of(self, team: TeamState, player_id: int) -> str | None:
-        for slot in team.roster:
-            if slot.player == player_id:
-                return slot.slot
-        return None
-
     def _is_locked(self, team: TeamState, player_id: int) -> bool:
         slot_id = self._slot_of(team, player_id)
         if slot_id is None or slot_id not in active_slots(self.rules.roster):
@@ -378,7 +367,9 @@ class Engine:
             # roster slot immediately, which is what a weekly-lineup league
             # does. `_release` keeps `team.lineup` untouched on purpose.
             drop_slot.player = None
-        elif self._non_ir_count(team) >= self._non_ir_capacity():
+        elif card.status != "ir" and self._non_ir_count(team) >= self._non_ir_capacity():
+            # An injured player added to a free IR slot does not consume a
+            # roster spot, so he never needs a drop.
             return ("rejected", "roster full, drop required")
 
         slot = self._find_slot(team, card)
@@ -413,16 +404,32 @@ class Engine:
         info = self.data.players.get(action.player)
         if info is None or info.status != "ir":
             return ("rejected", "player is not on IR status")
-        ir_slot = next(
-            (
-                candidate
-                for candidate in team.roster
-                if candidate.player is None and slot_position(candidate.slot) == "IR"
-            ),
-            None,
-        )
-        if ir_slot is None:
-            return ("rejected", "no IR slot available")
+        ir_slot: Slot | None = None
+        if action.drop is not None:
+            # Claiming an occupied IR slot: the incoming injury is worth more
+            # than what the slot holds, so the occupant is released. Without
+            # this an injured player has nowhere to go once both slots are
+            # taken, and he silently blocks a roster spot instead.
+            if action.drop in team.pending_in or action.drop in team.pending_out:
+                return ("rejected", "player is frozen in a pending trade")
+            evicted = self._owned(team, action.drop)
+            if evicted is None:
+                return ("rejected", "drop player not owned")
+            if slot_position(evicted.slot) != "IR":
+                return ("rejected", "drop player is not on IR")
+            ir_slot = evicted
+            self._release(team, evicted)
+        else:
+            ir_slot = next(
+                (
+                    candidate
+                    for candidate in team.roster
+                    if candidate.player is None and slot_position(candidate.slot) == "IR"
+                ),
+                None,
+            )
+            if ir_slot is None:
+                return ("rejected", "no IR slot available")
         ir_slot.player = action.player
         slot.player = None
         # Moving to IR is a roster move; the week's scoring is frozen, so the
@@ -441,6 +448,7 @@ class Engine:
         info = self.data.players.get(action.player)
         if info is None or info.status == "ir":
             return ("rejected", "player is still injured")
+        drop_slot: Slot | None = None
         if action.drop is not None:
             if action.drop == action.player:
                 return ("rejected", "cannot drop the player being activated")
@@ -449,7 +457,6 @@ class Engine:
                 return ("rejected", "drop player not owned")
             if slot_position(drop_slot.slot) == "IR":
                 return ("rejected", "cannot drop an IR player")
-            self._release(team, drop_slot)
         free = next(
             (
                 candidate
@@ -458,11 +465,23 @@ class Engine:
             ),
             None,
         )
-        if free is None:
+        if free is None and drop_slot is None:
+            # A drop creates the slot it frees, so it is only needed when
+            # nothing is free to begin with.
             return ("rejected", "no non-IR slot; provide drop")
+        if drop_slot is not None:
+            self._release(team, drop_slot)
         slot.player = None
         if not self._place(team, action.player):
+            # Roll the drop back: a rejected action must change nothing, and
+            # losing the dropped player would be silent.
             slot.player = action.player
+            if drop_slot is not None:
+                self.state.free_agents = [
+                    card for card in self.state.free_agents if card.id != action.drop
+                ]
+                self._fa_index.pop(action.drop, None)
+                drop_slot.player = action.drop
             return ("rejected", "no compatible non-IR slot")
         return ("applied", None)
 
@@ -530,7 +549,9 @@ class Engine:
             # roster slot immediately, which is what a weekly-lineup league
             # does. `_release` keeps `team.lineup` untouched on purpose.
             drop_slot.player = None
-        elif self._non_ir_count(team) >= self._non_ir_capacity():
+        elif card.status != "ir" and self._non_ir_count(team) >= self._non_ir_capacity():
+            # An injured player added to a free IR slot does not consume a
+            # roster spot, so he never needs a drop.
             return ("rejected", "roster full, drop required")
 
         slot = self._find_slot(team, card)
@@ -565,16 +586,32 @@ class Engine:
         info = self.data.players.get(action.player)
         if info is None or info.status != "ir":
             return ("rejected", "player is not on IR status")
-        ir_slot = next(
-            (
-                candidate
-                for candidate in team.roster
-                if candidate.player is None and slot_position(candidate.slot) == "IR"
-            ),
-            None,
-        )
-        if ir_slot is None:
-            return ("rejected", "no IR slot available")
+        ir_slot: Slot | None = None
+        if action.drop is not None:
+            # Claiming an occupied IR slot: the incoming injury is worth more
+            # than what the slot holds, so the occupant is released. Without
+            # this an injured player has nowhere to go once both slots are
+            # taken, and he silently blocks a roster spot instead.
+            if action.drop in team.pending_in or action.drop in team.pending_out:
+                return ("rejected", "player is frozen in a pending trade")
+            evicted = self._owned(team, action.drop)
+            if evicted is None:
+                return ("rejected", "drop player not owned")
+            if slot_position(evicted.slot) != "IR":
+                return ("rejected", "drop player is not on IR")
+            ir_slot = evicted
+            self._release(team, evicted)
+        else:
+            ir_slot = next(
+                (
+                    candidate
+                    for candidate in team.roster
+                    if candidate.player is None and slot_position(candidate.slot) == "IR"
+                ),
+                None,
+            )
+            if ir_slot is None:
+                return ("rejected", "no IR slot available")
         ir_slot.player = action.player
         slot.player = None
         # Moving to IR is a roster move; the week's scoring is frozen, so the
@@ -593,6 +630,7 @@ class Engine:
         info = self.data.players.get(action.player)
         if info is None or info.status == "ir":
             return ("rejected", "player is still injured")
+        drop_slot: Slot | None = None
         if action.drop is not None:
             if action.drop == action.player:
                 return ("rejected", "cannot drop the player being activated")
@@ -601,7 +639,6 @@ class Engine:
                 return ("rejected", "drop player not owned")
             if slot_position(drop_slot.slot) == "IR":
                 return ("rejected", "cannot drop an IR player")
-            self._release(team, drop_slot)
         free = next(
             (
                 candidate
@@ -610,11 +647,23 @@ class Engine:
             ),
             None,
         )
-        if free is None:
+        if free is None and drop_slot is None:
+            # A drop creates the slot it frees, so it is only needed when
+            # nothing is free to begin with.
             return ("rejected", "no non-IR slot; provide drop")
+        if drop_slot is not None:
+            self._release(team, drop_slot)
         slot.player = None
         if not self._place(team, action.player):
+            # Roll the drop back: a rejected action must change nothing, and
+            # losing the dropped player would be silent.
             slot.player = action.player
+            if drop_slot is not None:
+                self.state.free_agents = [
+                    card for card in self.state.free_agents if card.id != action.drop
+                ]
+                self._fa_index.pop(action.drop, None)
+                drop_slot.player = action.drop
             return ("rejected", "no compatible non-IR slot")
         return ("applied", None)
 

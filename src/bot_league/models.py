@@ -171,6 +171,7 @@ class Drop(BaseModel):
 class PlaceOnIR(BaseModel):
     type: Literal["place_on_ir"] = "place_on_ir"
     player: int
+    drop: int | None = None   # occupant IR à libérer pour prendre sa place
 
 
 class ActivateFromIR(BaseModel):

@@ -70,6 +70,11 @@ si la table `yahoo_players` est présente, sinon la position NHL du joueur
   rollover suivant. Même règle pour un joueur placé sur IR en cours de semaine.
 - **IR** : on peut placer un joueur blessé sur IR et activer un joueur guéri.
   Un slot IR n'accepte que les joueurs éligibles IR.
+- **Deux slots IR, pas plus.** Quand les deux sont pris, `PlaceOnIR` accepte un
+  `drop` : le joueur qui occupait le slot est libéré et le blessé prend sa place.
+  Sans ça, une blessure arriverait à un moment où les slots sont pleins et
+  bloquerait une place de roster sans produire. Ajouter un blessé sur un slot
+  IR libre ne demande **aucun** drop, même quand le roster est plein.
 - **Échanges** : une proposition par équipe et par jour. Instantané si seuls des
   joueurs de banc/IR sont impliqués, `accepted_pending` sinon (appliqué au
   rollover du lundi). Les joueurs échangés sont gelés en attendant.

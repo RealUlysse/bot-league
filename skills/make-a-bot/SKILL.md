@@ -100,7 +100,7 @@ d'appliquer les poids de `ctx.league.rules.scoring`.
 |---|---|
 | `Pass()` | ne rien faire |
 | `Pickup(add, drop=None)` | prendre un agent libre, en libérant éventuellement un slot |
-| `PlaceOnIR(player)` / `ActivateFromIR(player, drop=None)` | déplacer un blessé sur IR, activer un guéri |
+| `PlaceOnIR(player, drop=None)` / `ActivateFromIR(player, drop=None)` | déplacer un blessé sur IR (en libérant l'occupant si les 2 slots sont pris), activer un guéri |
 | `ProposeTrade(to, give, get, drop=[])` | échanger (une proposition par équipe et par jour) |
 | `RespondTrade(offer_id, accept, drop=[])` | répondre à une proposition |
 | `DraftPick(player)` | drafter |
@@ -123,7 +123,11 @@ d'appliquer les poids de `ctx.league.rules.scoring`.
 5. **Minimum de gardiens** : moins de 3 apparitions dans la semaine et la
    contribution des gardiens tombe à zéro. Deux gardiens qui ne jouent pas
    coûtent la semaine entière.
-6. **Déterminisme** : même graine et mêmes bots donnent le même classement. Un
+6. **Les slots IR sont rares (2).** Ajouter un blessé sur un slot libre ne coûte
+   rien, même roster plein ; en revanche stasher un retour lointain occupe une
+   ressource partagée. Le moteur t'y autorise, la mesure dit que ça ne paie pas
+   tant que personne ne se bat pour ces joueurs.
+7. **Déterminisme** : même graine et mêmes bots donnent le même classement. Un
    bot qui utilise `random` doit le semer avec `ctx.seed`.
 
 ## 7. Tester son bot
