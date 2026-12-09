@@ -775,10 +775,11 @@ q.addEventListener('input', () => {
                 f"<td>{_esc(give)}</td><td>{_esc(trade.to)}</td><td>{_esc(get)}</td>"
                 f"<td>{_esc(trade.status.value)}</td></tr>"
             )
+        empty = '<tr><td colspan="6" class="muted">aucun</td></tr>'
         body = (
             "<h2>Trades</h2><table><tr><th>Sem.</th><th>De</th><th>Donne</th>"
             "<th>À</th><th>Reçoit</th><th>Statut</th></tr>"
-            f"{''.join(rows) or '<tr><td colspan=\"6\" class=\"muted\">aucun</td></tr>'}</table>"
+            f"{''.join(rows) or empty}</table>"
         )
         return _page("Trades", body)
 
