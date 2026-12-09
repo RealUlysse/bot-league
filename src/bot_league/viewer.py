@@ -1,0 +1,988 @@
+"""Viewer web read-only de la ligue.
+
+Sert l'état persisté dans ``league.db`` (aucune écriture). Lancement :
+
+    bot-league serve --league league.db
+
+Pages : classement, semaine, équipe, trades, journal.
+"""
+
+from __future__ import annotations
+
+import html
+import json
+import os
+import re
+import sqlite3
+from datetime import date
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+from .data import (
+    PlayerInfo,
+    SeasonData,
+    load_day_games,
+    load_historical_availability,
+    load_player_info,
+    load_season,
+    load_totals_until,
+)
+from .history import Period, SlotFP, day_period, season_totals, week_dates, week_period
+from .models import LeagueState, TeamState
+from .rules import slot_position
+from .scoring import goalie_points, skater_points
+
+SKATER_COLUMNS = (
+    ("g", "G"),
+    ("a", "A"),
+    ("ppp", "PPP"),
+    ("sog", "SOG"),
+    ("hits", "HIT"),
+    ("blocks", "BLK"),
+)
+GOALIE_COLUMNS = (
+    ("wins", "W"),
+    ("ga", "GA"),
+    ("sv", "SV"),
+    ("shutouts", "SHO"),
+)
+FR_DAYS = ("lun", "mar", "mer", "jeu", "ven", "sam", "dim")
+POSITION_ORDER = {"C": 0, "LW": 1, "RW": 2, "D": 3, "G": 4, "BN": 5, "IR": 6}
+
+
+def slot_sort_key(slot_id: str) -> tuple[int, int]:
+    position = slot_position(slot_id)
+    suffix = slot_id[len(position):]
+    index = int(suffix) if suffix.isdigit() else 0
+    return (POSITION_ORDER.get(position, 99), index)
+
+CSS = """
+:root { color-scheme: light dark; }
+body { font-family: system-ui, sans-serif; margin: 0; background: canvas; color: canvastext; }
+header { padding: 1rem 2rem; border-bottom: 1px solid color-mix(in srgb, canvastext 20%, transparent); }
+header h1 { margin: 0 0 .25rem; font-size: 1.25rem; }
+nav a { margin-right: 1rem; }
+main { padding: 1rem 2rem 3rem; max-width: 70rem; }
+table { border-collapse: collapse; margin: .5rem 0 1.5rem; }
+th, td { border: 1px solid color-mix(in srgb, canvastext 25%, transparent); padding: .25rem .7rem; text-align: left; }
+th { background: color-mix(in srgb, canvastext 8%, transparent); }
+a { color: inherit; }
+.muted { opacity: .65; }
+.pill { border: 1px solid currentColor; border-radius: 999px; padding: 0 .5rem; font-size: .8rem; }
+h2 { margin-top: 2rem; }
+.player { display: flex; align-items: center; gap: .55rem; min-width: 14rem; }
+.avatar { width: 38px; height: 38px; border-radius: 50%; object-fit: cover;
+          background: color-mix(in srgb, canvastext 12%, transparent); }
+.pname { font-weight: 600; line-height: 1.2; }
+.pmeta, .plast { font-size: .76rem; opacity: .7; line-height: 1.2; }
+"""
+
+
+def _esc(value: Any) -> str:
+    return html.escape(str(value))
+
+
+def _page(title: str, body: str) -> str:
+    return f"""<!doctype html>
+<html lang="fr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{_esc(title)} — Bot League</title>
+<style>{CSS}</style></head>
+<body>
+<header>
+  <h1>Bot League</h1>
+  <nav>
+    <a href="/">Classement</a>
+    <a href="/managers">Managers</a>
+    <a href="/players">Joueurs</a>
+    <a href="/log">Journal</a>
+  </nav>
+</header>
+<main>{body}</main>
+</body></html>
+"""
+
+
+class Viewer:
+    def __init__(
+        self,
+        league_path: str | Path,
+        players: dict[int, PlayerInfo] | None = None,
+        data_path: str | Path | None = None,
+        bots: dict[str, str] | None = None,
+        statuses: dict[int, str] | None = None,
+    ):
+        self.league_path = Path(league_path)
+        self.players = players or {}
+        self.data_path = Path(data_path) if data_path else None
+        self.bots = bots or {}
+        self.statuses = statuses
+        self._data: SeasonData | None = None
+        self._data_mtime: float | None = None
+
+    # ------------------------------------------------------------------ #
+
+    def season_data(self, season: str) -> SeasonData | None:
+        if self.data_path is None or not self.data_path.exists():
+            return None
+        mtime = os.path.getmtime(self.data_path)
+        if self._data is None or self._data.season != season or mtime != self._data_mtime:
+            self._data = load_season(self.data_path, season)
+            self._data_mtime = mtime
+        return self._data
+
+    # ------------------------------------------------------------------ #
+
+    def _conn(self) -> sqlite3.Connection:
+        return sqlite3.connect(f"file:{self.league_path}?mode=ro", uri=True)
+
+    def load(self) -> LeagueState:
+        conn = self._conn()
+        try:
+            row = conn.execute("SELECT data FROM league WHERE id = 1").fetchone()
+        finally:
+            conn.close()
+        if not row:
+            raise RuntimeError(f"no league state in {self.league_path}")
+        return LeagueState.model_validate_json(row[0])
+
+    def logs(self, limit: int = 100) -> list[dict[str, Any]]:
+        conn = self._conn()
+        try:
+            rows = conn.execute(
+                "SELECT ts, week, event, team, status, reason, payload "
+                "FROM actions_log ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        finally:
+            conn.close()
+        return [
+            {
+                "ts": ts,
+                "week": week,
+                "event": event,
+                "team": team,
+                "status": status,
+                "reason": reason,
+                "payload": json.loads(payload) if payload else {},
+            }
+            for ts, week, event, team, status, reason, payload in rows
+        ]
+
+    # ------------------------------------------------------------------ #
+
+    def name(self, player_id: int | None) -> str:
+        if player_id is None:
+            return "—"
+        info = self.players.get(player_id)
+        return info.name if info else str(player_id)
+
+    def _player_link(self, player_id: int | None) -> str:
+        return _esc(self.name(player_id))
+
+    def _running_points(self, state: LeagueState, team: TeamState) -> float:
+        points = team.week_skater_points
+        if team.week_goalie_apps >= state.rules.goalie_min_appearances:
+            points += team.week_goalie_points
+        return points
+
+    @staticmethod
+    def _format_toi(seconds: float, games: int, average: bool) -> str:
+        if average and games > 0:
+            seconds = seconds / games
+        total = int(round(seconds))
+        return f"{total // 60}:{total % 60:02d}"
+
+    def _slot_table(
+        self,
+        period,
+        *,
+        average: bool,
+        season: str,
+        day: date | None = None,
+    ) -> str:
+        pids = [item.player for item in period.slots if item.player is not None]
+        games = (
+            load_day_games(self.data_path, season, day.isoformat(), pids)
+            if day is not None and self.data_path is not None and pids
+            else {}
+        )
+        header = "".join(f"<th>{label}</th>" for _key, label in SKATER_COLUMNS)
+        header += "".join(f"<th>{label}</th>" for _key, label in GOALIE_COLUMNS)
+        rows = []
+        for item in sorted(period.slots, key=lambda slot: slot_sort_key(slot.slot)):
+            goalie = item.slot.startswith("G")
+            cells = ""
+            for key, _label in SKATER_COLUMNS:
+                cells += "<td></td>" if goalie else f"<td>{item.stats.get(key, 0):.0f}</td>"
+            for key, _label in GOALIE_COLUMNS:
+                cells += f"<td>{item.stats.get(key, 0):.0f}</td>" if goalie else "<td></td>"
+            toi = self._format_toi(item.toi, item.games, average)
+            rows.append(
+                f"<tr><td>{_esc(slot_position(item.slot))}</td>"
+                f"<td>{self._player_cell(item.player, games.get(item.player))}</td>"
+                f"<td>{item.games}</td><td>{item.fp:.1f}</td>{cells}<td>{toi}</td></tr>"
+            )
+        if not rows:
+            return '<p class="muted">lineup indisponible</p>'
+        return (
+            "<table><tr><th>Pos.</th><th>Joueur</th><th>GP</th><th>FP</th>"
+            f"{header}<th>TOI</th></tr>{''.join(rows)}</table>"
+        )
+
+    def _manager_day_selector(self, team_id: str, week: int, day, days) -> str:
+        base = f"/managers?team={team_id}&week={week}"
+        total_style = ' style="font-weight:bold"' if day is None else ""
+        links = [f'<a href="{base}"{total_style}>Total</a>']
+        for current in days:
+            style = ' style="font-weight:bold"' if day == current else ""
+            links.append(
+                f'<a href="{base}&day={current}"{style}>{FR_DAYS[current.weekday()]} {current.day}</a>'
+            )
+        return "<p>Jour : " + " · ".join(links) + "</p>"
+
+    def _season_period(self, state, data, team, until) -> Period:
+        period = Period()
+        for slot, player_id in sorted(team.lineup.items(), key=lambda kv: slot_sort_key(kv[0])):
+            info = self.players.get(player_id)
+            goalie = info.kind == "goalie" if info else slot.startswith("G")
+            totals = season_totals(data, player_id, "goalie" if goalie else "skater", until)
+            fp = (
+                goalie_points(totals, state.rules.scoring)
+                if goalie
+                else skater_points(totals, state.rules.scoring)
+            )
+            period.slots.append(
+                SlotFP(
+                    slot=slot,
+                    player=player_id,
+                    fp=fp,
+                    stats=totals,
+                    toi=float(totals.get("toi", 0.0)),
+                    games=int(totals.get("games", 0)),
+                )
+            )
+            if goalie:
+                period.goalie += fp
+                period.apps += int(totals.get("games", 0))
+            else:
+                period.skater += fp
+        period.score = period.skater + period.goalie
+        return period
+
+    def lineups(self, season: str) -> dict[tuple[int, str], dict[str, int]]:
+        conn = self._conn()
+        try:
+            rows = conn.execute(
+                "SELECT week, team, slot, player FROM lineups WHERE season = ?", (season,)
+            ).fetchall()
+        except sqlite3.OperationalError:
+            rows = []
+        finally:
+            conn.close()
+        out: dict[tuple[int, str], dict[str, int]] = {}
+        for week, team, slot, player in rows:
+            out.setdefault((int(week), team), {})[slot] = player
+        return out
+
+    def _weeks_played(self, state: LeagueState) -> int:
+        per_week = max(1, len(state.teams) // 2)
+        return len(state.week_results) // per_week
+
+    # ------------------------------------------------------------------ #
+    # Pages
+    # ------------------------------------------------------------------ #
+
+    def home(self) -> str:
+        state = self.load()
+        weeks = self._weeks_played(state)
+        week = weeks if state.phase == "final" else state.week
+        rows = []
+        for rank, team_id in enumerate(state.standings, start=1):
+            team = state.teams[team_id]
+            w, l, t = team.record
+            rows.append(
+                f"<tr><td>{rank}</td>"
+                f"<td><a href=\"/managers?team={_esc(team_id)}\">{_esc(team.name)}</a></td>"
+                f"<td>{w}-{l}-{t}</td>"
+                f"<td>{team.points_for:.1f}</td>"
+                f"<td>{self._running_points(state, team):.1f}</td></tr>"
+            )
+
+        matchups = []
+        for team_a, team_b in state.matchups:
+            a, b = state.teams[team_a], state.teams[team_b]
+            matchups.append(
+                f"<tr><td><a href=\"/managers?team={_esc(team_a)}&week={week}\">{_esc(a.name)}</a></td>"
+                f"<td>{self._running_points(state, a):.1f}</td>"
+                f"<td><a href=\"/managers?team={_esc(team_b)}&week={week}\">{_esc(b.name)}</a></td>"
+                f"<td>{self._running_points(state, b):.1f}</td></tr>"
+            )
+
+        body = f"""
+<p class="muted">Saison {_esc(state.season)} · phase <span class="pill">{_esc(state.phase)}</span>
+ · semaine {week} · date {_esc(state.current_date or '—')}</p>
+<h2>Classement des managers</h2>
+<table><tr><th>#</th><th>Équipe</th><th>V-D-N</th><th>Points pour</th><th>Semaine en cours</th></tr>
+{''.join(rows)}</table>
+<h2>Matchups — semaine {week}</h2>
+<table><tr><th>Équipe A</th><th>FP</th><th>Équipe B</th><th>FP</th></tr>
+{''.join(matchups) or '<tr><td colspan="4" class="muted">aucun matchup</td></tr>'}</table>
+"""
+        links = " ".join(f'<a href="/week/{w}">{w}</a>' for w in range(1, weeks + 1))
+        body += f"<h2>Historique</h2><p>Semaines : {links}</p>"
+        if state.current_date:
+            body += f'<p><a href="/day/{state.current_date}">Voir le jour {state.current_date}</a></p>'
+        return _page("Classement", body)
+
+    def players_page(self) -> str:
+        state = self.load()
+        if self.data_path is None:
+            return _page("Joueurs", '<p class="muted">données indisponibles</p>')
+        until = state.current_date or date.max
+        until_iso = until.isoformat()
+        scoring = state.rules.scoring
+        totals = load_totals_until(self.data_path, state.season, until_iso)
+
+        owner: dict[int, str] = {}
+        for team in state.teams.values():
+            for slot in team.roster:
+                if slot.player is not None:
+                    owner[slot.player] = team.name
+
+        entries = []
+        for player_id, info in self.players.items():
+            stats = totals.get(player_id) or {}
+            if not stats and player_id not in owner:
+                continue
+            goalie = info.kind == "goalie"
+            fp = goalie_points(stats, scoring) if goalie else skater_points(stats, scoring)
+            entries.append((fp, player_id, info, stats, owner.get(player_id, ""), goalie))
+        entries.sort(key=lambda entry: entry[0], reverse=True)
+
+        header = (
+            "<tr><th>Joueur</th><th>Propriétaire</th><th>GP</th>"
+            + "".join(f"<th>{label}</th>" for _key, label in SKATER_COLUMNS)
+            + "".join(f"<th>{label}</th>" for _key, label in GOALIE_COLUMNS)
+            + "<th>TOI</th><th>FP</th></tr>"
+        )
+        rows = []
+        for fp, player_id, info, stats, owner_name, goalie in entries:
+            cells = ""
+            for key, _label in SKATER_COLUMNS:
+                cells += "<td></td>" if goalie else f"<td>{stats.get(key, 0):.0f}</td>"
+            for key, _label in GOALIE_COLUMNS:
+                cells += f"<td>{stats.get(key, 0):.0f}</td>" if goalie else "<td></td>"
+            games = int(stats.get("games", 0))
+            toi = self._format_toi(stats.get("toi", 0.0), games, True)
+            rows.append(
+                f'<tr data-name="{_esc(info.name.lower())}">'
+                f"<td>{self._player_cell(player_id)}</td>"
+                f"<td>{_esc(owner_name or 'FA')}</td>"
+                f"<td>{games}</td>{cells}<td>{toi}</td><td>{fp:.1f}</td></tr>"
+            )
+
+        script = """
+<script>
+const q = document.getElementById('q');
+q.addEventListener('input', () => {
+  const needle = q.value.toLowerCase();
+  for (const row of document.querySelectorAll('#players tbody tr')) {
+    row.style.display = row.dataset.name.includes(needle) ? '' : 'none';
+  }
+});
+</script>
+"""
+        body = (
+            f"<h2>Joueurs ({len(entries)})</h2>"
+            '<p><input id="q" placeholder="Filtrer un joueur..." '
+            'style="padding:.4rem;width:20rem"></p>'
+            f'<table id="players"><thead>{header}</thead>'
+            f"<tbody>{''.join(rows)}</tbody></table>"
+            + script
+        )
+        return _page("Joueurs", body)
+
+    def managers(
+        self,
+        team_id: str | None = None,
+        week: str | None = None,
+        day: str | None = None,
+    ) -> str:
+        state = self.load()
+        data = self.season_data(state.season)
+        lineups = self.lineups(state.season)
+        team_ids = list(state.standings) or list(state.teams)
+        if team_id not in state.teams:
+            team_id = team_ids[0]
+        team = state.teams[team_id]
+        weeks = len(data.weeks) if data is not None else self._weeks_played(state)
+
+        try:
+            selected_week = int(week) if week not in (None, "", "0") else None
+        except (TypeError, ValueError):
+            selected_week = None
+        if selected_week is not None and not 1 <= selected_week <= weeks:
+            selected_week = None
+
+        selected_day = None
+        if selected_week and data is not None and day:
+            try:
+                candidate = date.fromisoformat(day)
+            except ValueError:
+                candidate = None
+            if candidate is not None and candidate in week_dates(data, selected_week - 1):
+                selected_day = candidate
+
+        team_options = "".join(
+            f'<option value="{_esc(tid)}"{" selected" if tid == team_id else ""}>'
+            f"{_esc(state.teams[tid].name)}</option>"
+            for tid in team_ids
+        )
+        week_options = '<option value="">Saison (total)</option>' + "".join(
+            f'<option value="{index}"{" selected" if selected_week == index else ""}>'
+            f"Semaine {index}</option>"
+            for index in range(1, weeks + 1)
+        )
+        selects = (
+            '<p><label>Manager '
+            f'<select onchange="location.href=\'/managers?team=\'+this.value">{team_options}</select></label> '
+            '<label>Période '
+            f'<select onchange="location.href=\'/managers?team={_esc(team_id)}&week=\'+this.value">'
+            f"{week_options}</select></label></p>"
+        )
+
+        until = state.current_date or date.max
+        w, l, t = team.record
+        period_label = ""
+        content = ""
+
+        if selected_week is None:
+            heading = f"Saison {state.season}"
+            if data is None or not team.lineup:
+                content = '<p class="muted">lineup actif indisponible</p>'
+            else:
+                period = self._season_period(state, data, team, until)
+                content = (
+                    "<h3>Roster actif — totaux de la saison</h3>"
+                    + self._slot_table(period, average=True, season=state.season)
+                    + f"<p><strong>Total : {period.score:.1f} FP</strong></p>"
+                )
+        else:
+            heading = f"Semaine {selected_week}"
+            days = week_dates(data, selected_week - 1) if data is not None else []
+            if days:
+                period_label = f'<p class="muted">{days[0]} → {days[-1]}</p>'
+            lineup = lineups.get((selected_week, team_id), {})
+            if data is None or not lineup:
+                content = '<p class="muted">lineup indisponible pour cette semaine</p>'
+            else:
+                if selected_day is not None:
+                    period = day_period(data, state.rules.scoring, lineup, selected_day)
+                    content = (
+                        self._slot_table(
+                            period,
+                            average=False,
+                            season=state.season,
+                            day=selected_day,
+                        )
+                        + f"<p><strong>Total du jour : {period.score:.1f} FP</strong></p>"
+                    )
+                else:
+                    period = week_period(
+                        data,
+                        state.rules.scoring,
+                        lineup,
+                        selected_week - 1,
+                        state.rules.goalie_min_appearances,
+                    )
+                    content = (
+                        self._slot_table(
+                            period,
+                            average=True,
+                            season=state.season,
+                        )
+                        + f"<p><strong>Total de la semaine : {period.score:.1f} FP</strong></p>"
+                    )
+                    result = next(
+                        (
+                            r
+                            for r in state.week_results
+                            if r["week"] == selected_week and team_id in (r["team_a"], r["team_b"])
+                        ),
+                        None,
+                    )
+                    if result is not None:
+                        opponent = (
+                            result["team_b"] if result["team_a"] == team_id else result["team_a"]
+                        )
+                        team_fp = (
+                            result["fp_a"] if result["team_a"] == team_id else result["fp_b"]
+                        )
+                        opponent_fp = (
+                            result["fp_b"] if result["team_a"] == team_id else result["fp_a"]
+                        )
+                        content = (
+                            f"<p>Matchup : {_esc(team.name)} {team_fp:.1f} — "
+                            f"{opponent_fp:.1f} {_esc(state.teams[opponent].name)}</p>"
+                            + content
+                        )
+                content = (
+                    self._manager_day_selector(team_id, selected_week, selected_day, days)
+                    + content
+                )
+
+        body = f"""
+<h2>{_esc(team.name)} — {_esc(heading)}</h2>
+<p class="muted">{w}-{l}-{t} · {team.points_for:.1f} points pour la saison</p>
+{selects}
+{period_label}
+{content}
+"""
+        return _page(team.name, body)
+
+    def week(self, number: int) -> str:
+        state = self.load()
+        data = self.season_data(state.season)
+        results = [r for r in state.week_results if r["week"] == number]
+        rows = "".join(
+            f"<tr><td><a href=\"/managers?team={_esc(r['team_a'])}&week={number}\">"
+            f"{_esc(state.teams[r['team_a']].name)}</a></td>"
+            f"<td>{r['fp_a']:.1f}</td>"
+            f"<td><a href=\"/managers?team={_esc(r['team_b'])}&week={number}\">"
+            f"{_esc(state.teams[r['team_b']].name)}</a></td>"
+            f"<td>{r['fp_b']:.1f}</td></tr>"
+            for r in results
+        )
+
+        period_label = ""
+        if data is not None and 0 <= number - 1 < len(data.weeks):
+            days = week_dates(data, number - 1)
+            period_label = f"<p class=\"muted\">{days[0]} → {days[-1]}</p>"
+
+        navigation = []
+        if number > 1:
+            navigation.append(f'<a href="/week/{number - 1}">← semaine {number - 1}</a>')
+        if data is not None and number < len(data.weeks):
+            navigation.append(f'<a href="/week/{number + 1}">semaine {number + 1} →</a>')
+
+        body = f"<h2>Semaine {number}</h2>{period_label}"
+        body += "<p>" + " · ".join(navigation) + "</p>" if navigation else ""
+        if rows:
+            body += (
+                "<table><tr><th>Équipe A</th><th>FP</th><th>Équipe B</th><th>FP</th></tr>"
+                f"{rows}</table>"
+            )
+        else:
+            body += "<p class=\"muted\">Semaine non jouée.</p>"
+        return _page(f"Semaine {number}", body)
+
+    def day(self, value: str) -> str:
+        state = self.load()
+        data = self.season_data(state.season)
+        if data is None or not data.weeks:
+            raise RuntimeError("données de saison indisponibles")
+        day = date.fromisoformat(value)
+        week = 1
+        for index, (start, end) in enumerate(data.weeks, start=1):
+            if start <= day <= end:
+                week = index
+                break
+        lineups = self.lineups(state.season)
+
+        blocks = []
+        for team_id, team in state.teams.items():
+            lineup = lineups.get((week, team_id), {})
+            period = day_period(data, state.rules.scoring, lineup, day)
+            blocks.append(
+                f"<h3><a href=\"/managers?team={_esc(team_id)}&week={week}&day={day}\">"
+                f"{_esc(team.name)}</a> — {period.score:.1f} FP</h3>"
+                + self._slot_table(
+                    period, average=False, season=state.season, day=day
+                )
+            )
+        body = f"<h2>{day}</h2><p class=\"muted\">semaine {week}</p>" + "".join(blocks)
+        return _page(str(day), body)
+
+    def team(self, team_id: str) -> str:
+        state = self.load()
+        team = state.teams.get(team_id)
+        if team is None:
+            raise KeyError(team_id)
+        data = self.season_data(state.season)
+        w, l, t = team.record
+        roster = self._roster_table(
+            state,
+            data,
+            sorted(
+                (s for s in team.roster if s.player is not None),
+                key=lambda s: slot_sort_key(s.slot),
+            ),
+        )
+        lineup = "".join(
+            f"<tr><td>{_esc(slot_position(slot))}</td><td>{self._player_link(player_id)}</td></tr>"
+            for slot, player_id in sorted(team.lineup.items(), key=lambda kv: slot_sort_key(kv[0]))
+        )
+        pending = "".join(
+            f"<tr><td>in</td><td>{self._player_link(pid)}</td></tr>" for pid in team.pending_in
+        ) + "".join(
+            f"<tr><td>out</td><td>{self._player_link(pid)}</td></tr>" for pid in team.pending_out
+        )
+        body = f"""
+<h2>{_esc(team.name)}</h2>
+<p class="muted">{w}-{l}-{t} · {team.points_for:.1f} points pour</p>
+<p class="muted">Bot : {_esc(self.bots.get(team_id, '—'))}</p>
+<h3>Lineup figé</h3>
+<table><tr><th>Pos.</th><th>Joueur</th></tr>
+{lineup or '<tr><td colspan="2" class="muted">non figé</td></tr>'}</table>
+<h3>Roster — statistiques au {state.current_date or '—'}</h3>
+{roster}
+<h3>En attente</h3>
+<table><tr><th>Sens</th><th>Joueur</th></tr>
+{pending or '<tr><td colspan="2" class="muted">rien</td></tr>'}</table>
+"""
+        return _page(team.name, body)
+
+    def _roster_table(self, state, data, slots) -> str:
+        header = (
+            "<tr><th>Pos.</th><th>Joueur</th><th>GP</th>"
+            + "".join(f"<th>{label}</th>" for _key, label in SKATER_COLUMNS)
+            + "".join(f"<th>{label}</th>" for _key, label in GOALIE_COLUMNS)
+            + "<th>TOI</th><th>FP</th></tr>"
+        )
+        until = state.current_date or date.max
+        pids = [slot.player for slot in slots if slot.player is not None]
+        rows = []
+        for slot in slots:
+            player_id = slot.player
+            if player_id is None:
+                continue
+            info = self.players.get(player_id)
+            goalie = info.kind == "goalie" if info else slot.slot.startswith("G")
+            if info and info.positions:
+                positions = "/".join(
+                    sorted(info.positions, key=lambda p: POSITION_ORDER.get(p, 99))
+                )
+            else:
+                positions = slot_position(slot.slot)
+            totals = (
+                season_totals(data, player_id, "goalie" if goalie else "skater", until)
+                if data is not None
+                else {}
+            )
+            fp = (
+                goalie_points(totals, state.rules.scoring)
+                if goalie
+                else skater_points(totals, state.rules.scoring)
+            )
+            games = int(totals.get("games", 0))
+            toi = self._format_toi(totals.get("toi", 0.0), games, True)
+            cells = ""
+            for key, _label in SKATER_COLUMNS:
+                cells += "<td></td>" if goalie else f"<td>{totals.get(key, 0):.0f}</td>"
+            for key, _label in GOALIE_COLUMNS:
+                cells += f"<td>{totals.get(key, 0):.0f}</td>" if goalie else "<td></td>"
+            rows.append(
+                f"<tr><td>{_esc(positions)}</td>"
+                f"<td>{self._player_cell(player_id)}</td>"
+                f"<td>{games}</td>{cells}<td>{toi}</td><td>{fp:.1f}</td></tr>"
+            )
+        if not rows:
+            return '<p class="muted">roster vide</p>'
+        return "<table>" + header + "".join(rows) + "</table>"
+
+    def _player_cell(self, player_id: int, game: dict[str, Any] | None = None) -> str:
+        info = self.players.get(player_id)
+        name = info.name if info else str(player_id)
+        team = (info.team or "") if info else ""
+        positions = (
+            "/".join(sorted(info.positions, key=lambda p: POSITION_ORDER.get(p, 99)))
+            if info and info.positions
+            else ""
+        )
+        meta = " - ".join(part for part in (team, positions) if part)
+        label = self._last_game_label(game)
+        plast = f'<div class="plast">{_esc(label)}</div>' if label else ""
+        badge = ""
+        if info is not None:
+            if self.statuses is not None:
+                status = self.statuses.get(player_id, "ok")
+                title = None
+            else:
+                status = info.status
+                title = info.note or info.expected_return
+            status_label = {
+                "ir": "IR",
+                "dtd": "DTD",
+                "injured": "OUT",
+                "suspended": "SUSP",
+            }.get(status, "")
+            if status_label:
+                title_attr = f' title="{_esc(title)}"' if title else ""
+                badge = f' <span class="pill"{title_attr}>{status_label}</span>'
+        return (
+            '<div class="player">'
+            f'<img class="avatar" loading="lazy" alt="" '
+            f'onerror="this.style.display=\'none\'" '
+            f'src="https://assets.nhle.com/mugs/nhl/latest/{player_id}.png">'
+            '<div class="pinfo">'
+            f'<div class="pname">{_esc(name)}{badge}</div>'
+            f'<div class="pmeta">{_esc(meta)}</div>'
+            f"{plast}"
+            "</div></div>"
+        )
+
+    @staticmethod
+    def _last_game_label(game: dict[str, Any] | None) -> str:
+        if not game:
+            return ""
+        score = str(game.get("score") or "")
+        match = re.match(r"\((\d+)-(\d+)\)", score)
+        if match:
+            team_goals, opponent_goals = int(match.group(1)), int(match.group(2))
+            result = "W" if team_goals > opponent_goals else "L" if team_goals < opponent_goals else "T"
+            score_label = f"{team_goals}-{opponent_goals}"
+        else:
+            result = ""
+            score_label = score.strip("()")
+        location = "vs" if game.get("home") else "@"
+        opponent = game.get("opponent") or ""
+        return ", ".join(
+            part for part in (result, f"{score_label} {location} {opponent}".strip()) if part
+        )
+
+    def trades(self) -> str:
+        state = self.load()
+        rows = []
+        for trade in state.trades:
+            give = ", ".join(self.name(pid) for pid in trade.give)
+            if trade.drop_frm:
+                give += " (drop " + ", ".join(self.name(pid) for pid in trade.drop_frm) + ")"
+            if trade.kind == "drop":
+                rows.append(
+                    f"<tr><td>W{trade.created_week}</td><td>{_esc(trade.frm)}</td>"
+                    f"<td>{_esc(give)}</td><td>drop</td><td>—</td>"
+                    f"<td>{_esc(trade.status.value)}</td></tr>"
+                )
+                continue
+            get = ", ".join(self.name(pid) for pid in trade.get)
+            if trade.drop_to:
+                get += " (drop " + ", ".join(self.name(pid) for pid in trade.drop_to) + ")"
+            rows.append(
+                f"<tr><td>W{trade.created_week}</td><td>{_esc(trade.frm)}</td>"
+                f"<td>{_esc(give)}</td><td>{_esc(trade.to)}</td><td>{_esc(get)}</td>"
+                f"<td>{_esc(trade.status.value)}</td></tr>"
+            )
+        body = (
+            "<h2>Trades</h2><table><tr><th>Sem.</th><th>De</th><th>Donne</th>"
+            "<th>À</th><th>Reçoit</th><th>Statut</th></tr>"
+            f"{''.join(rows) or '<tr><td colspan=\"6\" class=\"muted\">aucun</td></tr>'}</table>"
+        )
+        return _page("Trades", body)
+
+    def log(self) -> str:
+        state = self.load()
+        trades = {trade.id: trade for trade in state.trades}
+        rows = "".join(
+            f"<tr><td>{_esc(self._short_ts(item['ts']))}</td><td>{_esc(item['week'])}</td>"
+            f"<td>{_esc(item['event'])}</td><td>{_esc(self._team_name(state, item['team']))}</td>"
+            f"<td>{_esc(self._status_label(item))}</td>"
+            f"<td>{_esc(self._describe(item, trades, state))}</td></tr>"
+            for item in self.logs(300)
+        )
+        body = (
+            '<p><a href="/trades">Historique des trades</a></p>'
+            "<h2>Journal</h2><table><tr><th>Horodatage</th><th>Sem.</th><th>Événement</th>"
+            f"<th>Équipe</th><th>Statut</th><th>Détail</th></tr>{rows}</table>"
+        )
+        return _page("Journal", body)
+
+    @staticmethod
+    def _status_label(item: dict[str, Any]) -> str:
+        payload = item.get("payload") or {}
+        action = payload.get("action") or {}
+        status = item.get("status")
+        is_trade = action.get("type") == "propose_trade"
+        if is_trade:
+            return {
+                "applied": "accepté",
+                "queued": "accepté (lundi)",
+                "rejected": "refusé",
+            }.get(status, status or "")
+        return {
+            "applied": "appliqué",
+            "queued": "en attente",
+            "rejected": "refusé",
+            "timeout": "timeout",
+            "error": "erreur",
+        }.get(status, status or "")
+
+    @staticmethod
+    def _short_ts(value: str) -> str:
+        return value.replace("T", " ")[:16]
+
+    def _team_name(self, state: LeagueState, team_id: str | None) -> str:
+        if not team_id:
+            return ""
+        team = state.teams.get(team_id)
+        return team.name if team else team_id
+
+    def _describe(self, item: dict[str, Any], trades: dict[str, Any], state: LeagueState) -> str:
+        payload = item.get("payload") or {}
+        event = item.get("event")
+        if event == "draft":
+            player = self.name(payload.get("player"))
+            auto = " (auto)" if payload.get("auto") else ""
+            return f"R{payload.get('round', '?')} — {player}{auto}"
+        if event == "lineup_fallback":
+            return f"lineup auto (fallback) — semaine {payload.get('week', '?')}"
+        if event == "week_closed":
+            result = payload.get("result")
+            if result:
+                return (
+                    f"semaine close : {self._team_name(state, result['team_a'])} "
+                    f"{result['fp_a']:.0f}–{result['fp_b']:.0f} "
+                    f"{self._team_name(state, result['team_b'])}"
+                )
+            results = payload.get("results") or []
+            parts = [
+                f"{self._team_name(state, r['team_a'])} {r['fp_a']:.0f}–{r['fp_b']:.0f} "
+                f"{self._team_name(state, r['team_b'])}"
+                for r in results
+            ]
+            return "semaine close : " + " ; ".join(parts)
+        trade_id = payload.get("trade")
+        if trade_id and trade_id in trades:
+            trade = trades[trade_id]
+            give = ", ".join(self.name(pid) for pid in trade.give)
+            if trade.drop_frm:
+                give += " (drop " + ", ".join(self.name(pid) for pid in trade.drop_frm) + ")"
+            if trade.kind == "drop":
+                return f"drop {give} → {trade.status.value}"
+            get = ", ".join(self.name(pid) for pid in trade.get)
+            if trade.drop_to:
+                get += " (drop " + ", ".join(self.name(pid) for pid in trade.drop_to) + ")"
+            return (
+                f"{self._team_name(state, trade.frm)} donne {give} pour {get} "
+                f"à {self._team_name(state, trade.to)} → {trade.status.value}"
+            )
+        if event == "turn":
+            action = payload.get("action") or {}
+            text = self._describe_action(action)
+            if action.get("type") == "propose_trade" and item.get("status") == "rejected":
+                reason = item.get("reason")
+                if reason:
+                    text += f" — {reason}"
+            return text
+        return item.get("reason") or ""
+
+    def _describe_action(self, action: dict[str, Any]) -> str:
+        kind = action.get("type")
+        if kind == "pickup":
+            drop = action.get("drop")
+            suffix = f" (drop {self.name(drop)})" if drop else ""
+            return f"pickup {self.name(action.get('add'))}{suffix}"
+        if kind == "drop":
+            return f"drop {self.name(action.get('player'))}"
+        if kind == "propose_trade":
+            give = ", ".join(self.name(pid) for pid in action.get("give", []))
+            get = ", ".join(self.name(pid) for pid in action.get("get", []))
+            return f"trade propose {give} ↔ {get} à {action.get('to')}"
+        return json.dumps(action, ensure_ascii=False)
+
+    @staticmethod
+    def _team_name_short(team_id: str) -> str:
+        return team_id
+
+
+# --------------------------------------------------------------------------- #
+# Serveur
+# --------------------------------------------------------------------------- #
+
+
+def _make_handler(viewer: Viewer):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args):  # silence per-request logging
+            return
+
+        def _send(self, status: int, body: str = "", content_type: str = "text/html; charset=utf-8"):
+            payload = body.encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def do_GET(self):
+            parsed = urlparse(self.path)
+            path = parsed.path
+            try:
+                if path == "/":
+                    return self._send(200, viewer.home())
+                if path == "/players":
+                    return self._send(200, viewer.players_page())
+                if path == "/trades":
+                    return self._send(200, viewer.trades())
+                if path == "/log":
+                    return self._send(200, viewer.log())
+                if path.startswith("/week/"):
+                    return self._send(200, viewer.week(int(path.split("/")[2])))
+                if path == "/managers":
+                    query = parse_qs(parsed.query)
+                    return self._send(
+                        200,
+                        viewer.managers(
+                            team_id=query.get("team", [None])[0],
+                            week=query.get("week", [None])[0],
+                            day=query.get("day", [None])[0],
+                        ),
+                    )
+                if path.startswith("/day/"):
+                    return self._send(200, viewer.day(path.split("/")[2]))
+                if path.startswith("/team/"):
+                    return self._send(200, viewer.team(path.split("/")[2]))
+                if path == "/favicon.ico":
+                    return self._send(204)
+                return self._send(404, _page("404", "<p>Page inconnue.</p>"))
+            except KeyError:
+                return self._send(404, _page("404", "<p>Équipe inconnue.</p>"))
+            except (ValueError, RuntimeError) as exc:
+                return self._send(500, _page("Erreur", f"<p>{_esc(exc)}</p>"))
+
+    return Handler
+
+
+def serve(league_path: str | Path, host: str = "127.0.0.1", port: int = 8000) -> None:
+    store_meta = _read_meta(Path(league_path))
+    players: dict[int, PlayerInfo] = {}
+    db = store_meta.get("db")
+    if db and Path(db).exists():
+        try:
+            players = load_player_info(db)
+        except Exception:  # pragma: no cover - dépend de la base externe
+            players = {}
+
+    viewer = Viewer(league_path, players, data_path=db, bots=store_meta.get("bots") or {})
+    state = viewer.load()  # fail fast si l'état est absent
+    if store_meta.get("availability") == "history" and db and state.current_date:
+        viewer.statuses = load_historical_availability(
+            db, state.current_date.isoformat()
+        )
+    server = ThreadingHTTPServer((host, port), _make_handler(viewer))
+    print(f"viewer: http://{host}:{port}  (league={league_path})")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+def _read_meta(league_path: Path) -> dict[str, Any]:
+    conn = sqlite3.connect(f"file:{league_path}?mode=ro", uri=True)
+    try:
+        return {key: json.loads(value) for key, value in conn.execute("SELECT key, value FROM meta")}
+    finally:
+        conn.close()

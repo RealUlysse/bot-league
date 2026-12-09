@@ -1,0 +1,16 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "bot-league"
+version = "0.1.0"
+description = "Fantasy hockey league where each manager submits a bot"
+requires-python = ">=3.10"
+dependencies = ["pydantic>=2.9", "beautifulsoup4>=4.12", "lxml>=5.2"]
+
+[project.scripts]
+bot-league = "bot_league.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/bot_league"]
