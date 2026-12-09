@@ -104,6 +104,26 @@ classement, matchups, statuts) et un chemin en lecture seule vers la base de
 faits. Le moteur n'expose **aucune** métrique de valeur : chacun calcule ses
 propres indicateurs.
 
+### Pas d'accès réseau
+
+Un bot ne fait **aucun appel réseau** : ni site, ni API, ni scraping, ni serveur
+personnel. Tout ce dont il a besoin est dans `ctx.data_path` (l'instantané figé
+de la saison) ou livré dans son propre paquet — un modèle pré-entraîné, un
+fichier de paramètres, c'est permis ; aller le rafraîchir en ligne, non.
+
+Le moteur pose un garde-fou à chaque appel : toute création de socket,
+connexion ou résolution de nom lève une erreur et le bot est ignoré pour ce tour.
+Un hook Python n'étant pas un bac à sable, l'organisateur peut ajouter la
+barrière du noyau :
+
+```bash
+unshare -rn bot-league tick --league league.db
+```
+
+Raison : un bot qui lit l'extérieur peut voir des résultats avant le moteur,
+corréler des données privées, ou simplement dépendre d'un service qui tombe le
+jour du match. La ligue compare des stratégies sur des données identiques.
+
 ## Rejouer une saison en local
 
 ```bash

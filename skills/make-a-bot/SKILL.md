@@ -94,6 +94,13 @@ with Snapshot(ctx.data_path) as snap:
 patineur, `gp, wins, ga, sv, shots_against, shutouts` pour un gardien. À toi
 d'appliquer les poids de `ctx.league.rules.scoring`.
 
+## 4 bis. Pas de réseau
+
+Aucun appel réseau, jamais : pas de `requests`, pas d'`urlopen`, pas de scraping.
+Tout est dans `ctx.data_path` (l'instantané de la saison) ou dans les fichiers
+livrés avec ton bot. Le moteur lève une erreur à la première socket ouverte et
+ton bot est ignoré pour ce tour — ce n'est pas une panne, c'est la règle.
+
 ## 5. Actions possibles
 
 | Action | Effet |

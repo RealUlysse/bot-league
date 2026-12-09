@@ -17,6 +17,8 @@ import sys
 import traceback
 from typing import Any, Callable
 
+from .network import block_network
+
 
 class CallTimeout(TimeoutError):
     pass
@@ -35,9 +37,17 @@ class InProcessRunner:
 
         previous = signal.signal(signal.SIGALRM, _handler)
         signal.setitimer(signal.ITIMER_REAL, timeout_s)
+        # No bot gets the network, whatever it does with its call: the snapshot
+        # in ctx.data_path is the whole world.
+        block_network()
         try:
             return fn(ctx)
         except CallTimeout:
+            return default
+        except Exception:
+            # A bot that raises is skipped for this call, as documented: the
+            # engine must not die because someone else's code has a bug.
+            traceback.print_exc()
             return default
         finally:
             signal.setitimer(signal.ITIMER_REAL, 0)
@@ -59,6 +69,7 @@ def _picklable_state(bot: Any) -> dict[str, Any]:
 
 
 def _worker(conn, module: str, qualname: str, method: str, state: dict, ctx: Any) -> None:
+    block_network()
     try:
         target = importlib.import_module(module)
         for part in qualname.split("."):
