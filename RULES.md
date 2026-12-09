@@ -142,6 +142,10 @@ barrière du noyau :
 unshare -rn bot-league tick --league league.db
 ```
 
+**Ta soumission est auditée, pas lue.** Le code ne circule pas : un scanner
+mécanique et un LLM produisent une attestation chez toi, et l'organisateur
+n'archive que le verdict et l'empreinte du code. Voir [`AUDIT.md`](AUDIT.md).
+
 ## Rejouer une saison en local
 
 ```bash
