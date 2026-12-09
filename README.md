@@ -109,7 +109,7 @@ agnostique de la source.
 ```bash
 .venv/bin/bot-league simulate \
   --season 2025-26 --prior 2024-25 \
-  --teams alpha,beta,gamma,delta \
+  --teams alpha,beta,gamma,delta,epsilon,zeta \
   --weeks 20 --seed 42 \
   --out reports
 ```
@@ -118,8 +118,9 @@ Le rapport est écrit dans `reports/index.html`, les données brutes dans
 `reports/results.json`. Même seed et mêmes bots ⇒ même classement, que ce soit via
 `simulate` ou via `init`/`draft`/`tick`.
 
-Par défaut, la base est lue dans
-`../hockey-data/data/hockey.db` (override : `--db` ou `$HOCKEY_DB`).
+Par défaut, la base est lue dans `data/hockey.db` (celle que dépose
+`fetch-data`), puis dans `../hockey-data/data/hockey.db` pour un checkout de
+développement. Override : `--db` ou `$HOCKEY_DB`.
 
 ## Isolation des bots
 
@@ -175,7 +176,7 @@ intervalles `player_availability_history` (statut approximatif entre deux snapsh
 espacés d'environ une semaine) :
 
 ```bash
-bot-league build-availability --league league.db --cache data/wayback
+hockey-data availability-history --season 2025-26 --cache data/wayback
 bot-league configure --league league.db --availability history
 ```
 
@@ -281,10 +282,10 @@ La configuration est **persistée** dans `league.db` et réutilisée à chaque `
 ```bash
 # à l'initialisation
 .venv/bin/bot-league init --league league.db \
-  --bots "alpha=mon_paquet:MonBot,beta=autre_paquet:Bot2,gamma=...,delta=..."
+  --bots "alpha=mon_paquet:MonBot,beta=autre_paquet:Bot2,gamma=...,delta=...,epsilon=...,zeta=..."
 
 # ou plus tard, pour toute la suite de la saison
-.venv/bin/bot-league configure --league league.db --bots "alpha=...,beta=...,gamma=...,delta=..."
+.venv/bin/bot-league configure --league league.db --bots "alpha=...,beta=...,gamma=...,delta=...,epsilon=...,zeta=..."
 ```
 
 Formats acceptés : `alpha=module:Classe,...` ou `module:Classe,...` (ordre des équipes).

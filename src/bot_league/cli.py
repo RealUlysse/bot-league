@@ -21,7 +21,11 @@ from .rules import LeagueRules
 from .runner import SubprocessRunner
 from .store import LeagueStore
 
-DEFAULT_DB = Path(__file__).resolve().parents[3] / "hockey-data" / "data" / "hockey.db"
+# A player who only cloned this repo gets the facts via `fetch-data`, which
+# writes into `data/`. The sibling checkout is the fallback for development.
+_LOCAL_DB = Path(__file__).resolve().parents[2] / "data" / "hockey.db"
+_SIBLING_DB = Path(__file__).resolve().parents[3] / "hockey-data" / "data" / "hockey.db"
+DEFAULT_DB = _LOCAL_DB if _LOCAL_DB.exists() else _SIBLING_DB
 DEFAULT_BOT = "bot_league.bots.naive:NaiveBot"
 DEFAULT_LEAGUE = "league.db"
 
