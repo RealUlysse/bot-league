@@ -17,6 +17,7 @@ from .data import connect_ro, load_player_info, load_season, slice_weeks, trunca
 from .engine import Engine, state_results
 from .history import verify_results
 from .models import LeagueState
+from .notify import notify_week, webhook_url
 from .report import write_report
 from .rules import LeagueRules
 from .runner import SubprocessRunner
@@ -236,10 +237,12 @@ def cmd_tick(args: argparse.Namespace) -> int:
     limit = 100000 if until else max(1, args.days)
     done = 0
     last: dict[str, Any] | None = None
+    closed_weeks: list[int] = []
     while done < limit and state.phase != "final":
         last = engine.tick()
         done += 1
         if last["closed_week"] is not None:
+            closed_weeks.append(int(last["closed_week"]))
             print(f"day={last['date']} week {last['closed_week']} closed")
             for item in state.week_results:
                 if item["week"] == last["closed_week"]:
@@ -256,6 +259,16 @@ def cmd_tick(args: argparse.Namespace) -> int:
     if last:
         print(f"processed {done} day(s): day={last['date']} week={last['week']} phase={last['phase']}")
     _print_standings(state_results(state))
+    # Discord : le résumé part au moment où la semaine se ferme (lundi), une
+    # seule fois par semaine, et un échec réseau ne casse pas le tick.
+    if webhook_url():
+        for week in closed_weeks:
+            try:
+                outcome = notify_week(store, week)
+                if outcome.get("sent"):
+                    print(f"discord: semaine {week} notifiée")
+            except Exception as exc:  # pragma: no cover - dépend du réseau
+                print(f"discord: échec semaine {week}: {exc}", file=sys.stderr)
     return 0
 
 
@@ -274,6 +287,27 @@ def cmd_status(args: argparse.Namespace) -> int:
     for team_id in state.teams:
         print(f"  {team_id}: {bots.get(team_id, DEFAULT_BOT)}")
     return 0
+
+
+def cmd_notify(args: argparse.Namespace) -> int:
+    store = LeagueStore(args.league)
+    outcome = notify_week(
+        store,
+        args.week,
+        webhook=args.webhook,
+        force=args.force,
+        dry_run=args.dry_run,
+    )
+    if outcome.get("sent"):
+        print(f"discord: semaine {outcome['week']} notifiée")
+        return 0
+    reason = outcome.get("reason")
+    if args.dry_run and outcome.get("content"):
+        print(f"--- semaine {outcome['week']} (dry run) ---")
+        print(outcome["content"])
+        return 0
+    print(f"discord: rien envoyé ({reason})")
+    return 0 if outcome.get("week") is not None else 1
 
 
 def cmd_configure(args: argparse.Namespace) -> int:
@@ -555,6 +589,14 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8000)
     serve.set_defaults(func=cmd_serve)
+
+    notify = sub.add_parser("notify", help="post a weekly summary to a Discord webhook")
+    notify.add_argument("--league", default=DEFAULT_LEAGUE)
+    notify.add_argument("--week", type=int, default=None, help="week to post (default: last closed)")
+    notify.add_argument("--webhook", default=None, help="Discord webhook URL (default: $DISCORD_WEBHOOK_URL)")
+    notify.add_argument("--dry-run", action="store_true", help="print the message, do not post")
+    notify.add_argument("--force", action="store_true", help="re-post an already notified week")
+    notify.set_defaults(func=cmd_notify)
 
     verify = sub.add_parser("verify", help="recompute every week from stored lineups")
     verify.add_argument("--league", default=DEFAULT_LEAGUE)
