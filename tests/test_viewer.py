@@ -73,3 +73,45 @@ def test_viewer_players_page(tmp_path):
     assert "Joueurs" in page
     assert "Propriétaire" in page
     assert "C0" in page
+
+
+def test_moves_of_the_day_are_shown_on_home(tmp_path):
+    from datetime import date
+
+    db = make_db(tmp_path / "hockey.db")
+    data = load_season(db, "2025-26", "2024-25")
+    engine = Engine(
+        data=data,
+        rules=LeagueRules(roster={"C": 1, "D": 1, "G": 1, "BN": 1}, teams=2),
+        teams={"alpha": "Alpha", "beta": "Beta"},
+        bots={"alpha": NaiveBot(), "beta": NaiveBot()},
+        seed=7,
+        data_path=db,
+    )
+    engine.draft()
+    store = LeagueStore(tmp_path / "league.db")
+    store.save(engine.state)
+    store.append_log(
+        [
+            {
+                "event": "turn", "week": 1, "day": "2025-10-07", "round": 1,
+                "team": "alpha", "status": "applied",
+                "action": {"type": "pickup", "add": 1001, "drop": None},
+            },
+            {
+                "event": "turn", "week": 1, "day": "2025-10-08", "round": 1,
+                "team": "beta", "status": "applied",
+                "action": {"type": "drop", "player": 1002},
+            },
+        ],
+        1,
+    )
+    state = store.load()
+    state.current_date = date(2025, 10, 7)
+    store.save(state)
+
+    page = Viewer(tmp_path / "league.db", data.players, data_path=db).home()
+    assert "Mouvements du jour — 2025-10-07" in page
+    assert "pickup C0" in page
+    assert "appliqué" in page
+    assert "drop C1" not in page  # move d'un autre jour

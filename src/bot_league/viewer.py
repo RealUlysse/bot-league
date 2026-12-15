@@ -550,6 +550,29 @@ refresh();
     # Pages
     # ------------------------------------------------------------------ #
 
+    def _moves_for_day(self, state: LeagueState, day: str) -> list[dict[str, Any]]:
+        """Moves (pickups, drops, IR, trades) enregistrés pour une journée."""
+        moves: list[dict[str, Any]] = []
+        for item in self.logs(1000):
+            if item.get("event") != "turn":
+                continue
+            payload = item.get("payload") or {}
+            if str(payload.get("day") or "") != day:
+                continue
+            action = payload.get("action") or {}
+            moves.append(
+                {
+                    "team": item.get("team"),
+                    "round": payload.get("round"),
+                    "text": self._describe_action(action),
+                    "status": self._status_label(item),
+                    "status_raw": item.get("status"),
+                    "kind": action.get("type"),
+                }
+            )
+        moves.sort(key=lambda move: (move.get("round") or 0, move.get("team") or ""))
+        return moves
+
     def home(self) -> str:
         state = self.load()
         weeks = self._weeks_played(state)
@@ -586,6 +609,25 @@ refresh();
 <table><tr><th>Équipe A</th><th>FP</th><th>Équipe B</th><th>FP</th></tr>
 {''.join(matchups) or '<tr><td colspan="4" class="muted">aucun matchup</td></tr>'}</table>
 """
+        if state.current_date:
+            moves = self._moves_for_day(state, state.current_date.isoformat())
+            if moves:
+                rows_moves = "".join(
+                    f"<tr><td>{_esc(self._team_name(state, m['team']))}</td>"
+                    f"<td>{_esc(m['text'])}</td>"
+                    f"<td>{_esc(m['status'])}</td></tr>"
+                    for m in moves
+                )
+                body += (
+                    f"<h2>Mouvements du jour — {_esc(state.current_date)}</h2>"
+                    "<table><tr><th>Équipe</th><th>Move</th><th>Statut</th></tr>"
+                    f"{rows_moves}</table>"
+                )
+            else:
+                body += (
+                    f"<h2>Mouvements du jour — {_esc(state.current_date)}</h2>"
+                    '<p class="muted">aucun move aujourd\'hui.</p>'
+                )
         links = " ".join(f'<a href="/week/{w}">{w}</a>' for w in range(1, weeks + 1))
         body += f"<h2>Historique</h2><p>Semaines : {links}</p>"
         if state.current_date:
