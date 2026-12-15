@@ -490,7 +490,7 @@ function render(data) {
       stats += " · FP " + s.fp;
     }
     const photo = p.player != null
-      ? "<img class='avatar' loading='lazy' alt='' src='https://assets.nhle.com/mugs/nhl/latest/" + p.player + ".png' onerror=\"this.style.display='none'\">"
+      ? "<img class='avatar' loading='lazy' alt='' src='https://assets.nhle.com/mugs/nhl/latest/" + p.player + ".png' onerror=this.remove()>"
       : "";
     return "<tr><td>" + p.round + "</td><td>" + p.pick + "</td><td>" + esc(data.teams[p.team] || p.team) +
       "</td><td><div class='player'>" + photo + "<div class='pinfo'><div class='pname'>" +
