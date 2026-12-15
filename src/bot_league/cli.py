@@ -17,7 +17,7 @@ from .data import connect_ro, load_player_info, load_season, slice_weeks, trunca
 from .engine import Engine, state_results
 from .history import verify_results
 from .models import LeagueState
-from .notify import notify_week, webhook_url
+from .notify import notify_moves, notify_week, webhook_url
 from .report import write_report
 from .rules import LeagueRules
 from .runner import SubprocessRunner
@@ -269,6 +269,17 @@ def cmd_tick(args: argparse.Namespace) -> int:
                     print(f"discord: semaine {week} notifiée")
             except Exception as exc:  # pragma: no cover - dépend du réseau
                 print(f"discord: échec semaine {week}: {exc}", file=sys.stderr)
+        if state.current_date is not None:
+            try:
+                db = store.get_meta("db")
+                players = load_player_info(db) if db and Path(db).exists() else {}
+                outcome = notify_moves(
+                    store, state.current_date.isoformat(), players=players
+                )
+                if outcome.get("sent"):
+                    print(f"discord: moves du {outcome['day']} notifiés")
+            except Exception as exc:  # pragma: no cover - dépend du réseau
+                print(f"discord: échec moves du jour: {exc}", file=sys.stderr)
     return 0
 
 
@@ -291,6 +302,28 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 def cmd_notify(args: argparse.Namespace) -> int:
     store = LeagueStore(args.league)
+    if getattr(args, "moves", False):
+        players = {}
+        db = store.get_meta("db")
+        if db and Path(db).exists():
+            players = load_player_info(db)
+        outcome = notify_moves(
+            store,
+            args.day,
+            webhook=args.webhook,
+            players=players,
+            force=args.force,
+            dry_run=args.dry_run,
+        )
+        if outcome.get("sent"):
+            print(f"discord: moves du {outcome['day']} notifiés")
+            return 0
+        if args.dry_run and outcome.get("content"):
+            print(f"--- moves du {outcome['day']} (dry run) ---")
+            print(outcome["content"])
+            return 0
+        print(f"discord: rien envoyé ({outcome.get('reason')})")
+        return 0 if outcome.get("reason") == "no moves" or outcome.get("day") else 1
     outcome = notify_week(
         store,
         args.week,
@@ -593,6 +626,8 @@ def build_parser() -> argparse.ArgumentParser:
     notify = sub.add_parser("notify", help="post a weekly summary to a Discord webhook")
     notify.add_argument("--league", default=DEFAULT_LEAGUE)
     notify.add_argument("--week", type=int, default=None, help="week to post (default: last closed)")
+    notify.add_argument("--moves", action="store_true", help="post the day's moves instead of the weekly summary")
+    notify.add_argument("--day", default=None, help="day for --moves (YYYY-MM-DD; default: current date)")
     notify.add_argument("--webhook", default=None, help="Discord webhook URL (default: $DISCORD_WEBHOOK_URL)")
     notify.add_argument("--dry-run", action="store_true", help="print the message, do not post")
     notify.add_argument("--force", action="store_true", help="re-post an already notified week")

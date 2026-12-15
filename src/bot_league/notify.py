@@ -104,3 +104,122 @@ def notify_week(
     post(url, content, timeout=timeout)
     store.set_meta("notified_weeks", sorted(set(posted) | {int(week)}))
     return {"sent": True, "week": int(week), "content": content}
+
+
+# --------------------------------------------------------------------------- #
+# Moves du jour
+# --------------------------------------------------------------------------- #
+
+
+def day_moves(store: Any, day: str) -> list[dict[str, Any]]:
+    """Actions ``turn`` enregistrées dans ``actions_log`` pour une journée."""
+    moves: list[dict[str, Any]] = []
+    for item in store.logs(1000):
+        if item.get("event") != "turn":
+            continue
+        payload = item.get("payload") or {}
+        if str(payload.get("day") or "") != str(day):
+            continue
+        moves.append(
+            {
+                "team": item.get("team"),
+                "round": payload.get("round"),
+                "action": payload.get("action") or {},
+                "status": item.get("status"),
+                "reason": item.get("reason"),
+            }
+        )
+    moves.sort(key=lambda move: (move.get("round") or 0, move.get("team") or ""))
+    return moves
+
+
+def _status_label(status: str | None) -> str:
+    return {
+        "applied": "appliqué",
+        "queued": "en attente (lundi)",
+        "rejected": "refusé",
+        "timeout": "timeout",
+        "error": "erreur",
+    }.get(status or "", status or "")
+
+
+def _action_text(action: dict[str, Any], name_of, team_name_of) -> str:
+    kind = action.get("type")
+    if kind == "pickup":
+        text = f"pickup {name_of(action.get('add'))}"
+        drop = action.get("drop")
+        if drop:
+            text += f" (drop {name_of(drop)})"
+        return text
+    if kind == "drop":
+        return f"drop {name_of(action.get('player'))}"
+    if kind == "place_on_ir":
+        return f"mise à l'IR de {name_of(action.get('player'))}"
+    if kind == "activate_from_ir":
+        return f"retour d'IR de {name_of(action.get('player'))}"
+    if kind == "propose_trade":
+        give = ", ".join(name_of(pid) for pid in action.get("give") or [])
+        get = ", ".join(name_of(pid) for pid in action.get("get") or [])
+        return f"trade {give} ↔ {get} à {team_name_of(action.get('to'))}"
+    return str(kind or "action")
+
+
+def moves_message(
+    state: Any, day: str, moves: list[dict[str, Any]], players: dict[int, Any] | None = None
+) -> str:
+    """Résumé texte des moves d'une journée (vide s'il n'y en a pas)."""
+    if not moves:
+        return ""
+    players = players or {}
+
+    def name_of(player_id: Any) -> str:
+        info = players.get(int(player_id)) if player_id is not None else None
+        return getattr(info, "name", None) or str(player_id)
+
+    def team_name_of(team_id: Any) -> str:
+        team = state.teams.get(str(team_id))
+        return team.name if team is not None else str(team_id)
+
+    lines = [f"🔄 **Bot League {state.season} — moves du {day}**"]
+    for move in moves:
+        text = _action_text(move.get("action") or {}, name_of, team_name_of)
+        status = _status_label(move.get("status"))
+        suffix = f" — {status}" if status and status != "appliqué" else ""
+        lines.append(f"• **{team_name_of(move.get('team'))}** : {text}{suffix}")
+    return "\n".join(lines)[:DISCORD_CONTENT_LIMIT]
+
+
+def notify_moves(
+    store: Any,
+    day: str | None = None,
+    *,
+    webhook: str | None = None,
+    players: dict[int, Any] | None = None,
+    force: bool = False,
+    dry_run: bool = False,
+    timeout: float = 10.0,
+) -> dict[str, Any]:
+    """Poste les moves d'une journée (aujourd'hui par défaut), une fois."""
+    state = store.load()
+    if day is None:
+        if state.current_date is None:
+            return {"sent": False, "reason": "no current date"}
+        day = state.current_date.isoformat()
+    moves = day_moves(store, day)
+    if not moves:
+        return {"sent": False, "reason": "no moves", "day": day}
+    content = moves_message(state, day, moves, players)
+    posted = [str(value) for value in (store.get_meta("notified_move_days") or [])]
+    if day in posted and not force:
+        return {"sent": False, "reason": f"moves of {day} already notified", "day": day}
+    url = webhook_url(webhook)
+    if dry_run or not url:
+        return {
+            "sent": False,
+            "reason": "dry run" if dry_run else "no webhook configured",
+            "day": day,
+            "content": content,
+        }
+    post(url, content, timeout=timeout)
+    store.set_meta("notified_move_days", sorted(set(posted) | {day}))
+    return {"sent": True, "day": day, "content": content}
