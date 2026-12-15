@@ -5,6 +5,7 @@ jouer manuellement. Le moteur arbitre, journalise et produit un rapport.
 
 - **Règlements** : [`RULES.md`](RULES.md)
 - **Écrire un bot** : [`skills/make-a-bot/SKILL.md`](skills/make-a-bot/SKILL.md)
+- **Soumettre un bot** : [`ONBOARDING.md`](ONBOARDING.md) — exemple : [`examples/starter_bot.py`](examples/starter_bot.py)
 
 ## État v0
 

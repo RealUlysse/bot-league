@@ -159,7 +159,10 @@ produis vont dans `ctx.workspace`, jamais dans le dossier courant.
 ## 7. Tester son bot
 
 ```bash
-# une saison complète en mémoire
+# le contrôle express : 10 jours, temps et erreurs par méthode
+bot-league check-bot mon_bot.py:MonBot --db data/hockey.db
+
+# ou une saison complète en mémoire
 bot-league simulate --teams a,b,c,d,e,f \
   --bots "mon_paquet:MonBot,bot_league.bots.naive:NaiveBot" \
   --season 2025-26 --weeks 20 --seed 42 --out reports
@@ -172,8 +175,14 @@ bot-league serve --league league.db      # viewer web
 ```
 
 `simulate` écrit `reports/index.html` et `reports/results.json`.
+`check-bot` accepte `module:Classe` ou `chemin/vers/fichier.py:Classe` ; il
+s'arrête si l'import ou le constructeur échoue, compte chaque appel et liste
+les exceptions (que `simulate` avale silencieusement).
 
 ## 8. Checklist avant de soumettre
+
+Voir aussi `ONBOARDING.md` à la racine : format de rendu, date limite, ce que
+le serveur exécute.
 
 - [ ] la classe se construit **sans argument** (`MonBot()`)
 - [ ] `manifest()` renvoie un `Manifest` avec un nom unique

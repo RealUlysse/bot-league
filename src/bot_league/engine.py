@@ -156,6 +156,18 @@ class Engine:
     # Contexte
     # ------------------------------------------------------------------ #
 
+    @staticmethod
+    def _method(bot: Any, name: str, default: Any = None):
+        """La méthode du bot, ou un appel par défaut s'il ne l'implémente pas."""
+        method = getattr(bot, name, None)
+        if callable(method):
+            return method
+
+        def missing(_ctx):
+            return default
+
+        return missing
+
     def _ctx(self, team_id: str, timeout_s: int) -> dict[str, Any]:
         now = datetime.now()
         team = self.state.teams[team_id]
@@ -241,7 +253,7 @@ class Engine:
                     **self._ctx(team_id, self.rules.turn_timeout_s),
                 )
                 pick = self.runner.call(
-                    self.bots[team_id].make_pick,
+                    self._method(self.bots[team_id], "make_pick", None),
                     ctx,
                     self.rules.turn_timeout_s,
                     None,
@@ -358,7 +370,7 @@ class Engine:
                     **self._ctx(team_id, self.rules.turn_timeout_s),
                 )
                 action = self.runner.call(
-                    self.bots[team_id].take_turn,
+                    self._method(self.bots[team_id], "take_turn", None),
                     ctx,
                     self.rules.turn_timeout_s,
                     Pass(),
@@ -902,7 +914,7 @@ class Engine:
         )
         ctx = TradeContext(offer=offer, **self._ctx(action.to, self.rules.turn_timeout_s))
         response = self.runner.call(
-            self.bots[action.to].respond_trade,
+            self._method(self.bots[action.to], "respond_trade", None),
             ctx,
             self.rules.turn_timeout_s,
             None,
@@ -984,7 +996,9 @@ class Engine:
     def set_lineup(self, week_index: int) -> None:
         for team_id, team in self.state.teams.items():
             ctx = LineupContext(week=week_index + 1, **self._ctx(team_id, 30))
-            result = self.runner.call(self.bots[team_id].set_lineup, ctx, 300, None)
+            result = self.runner.call(
+                self._method(self.bots[team_id], "set_lineup", None), ctx, 300, None
+            )
             slots = result.slots if isinstance(result, SetLineup) else None
             if not slots or not self._validate_lineup(team, slots):
                 slots = self._fallback_lineup(team)

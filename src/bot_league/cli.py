@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .availability import build_history
+from .check import check_bot, format_report
 from .data import connect_ro, load_player_info, load_season, slice_weeks, truncate_weeks
 from .engine import Engine, state_results
 from .history import verify_results
@@ -449,6 +450,22 @@ DATA_RELEASES = {
 }
 
 
+def cmd_check_bot(args: argparse.Namespace) -> int:
+    result = check_bot(
+        args.spec,
+        db=args.db,
+        season=args.season,
+        prior=args.prior,
+        start_week=args.start_week,
+        days=args.days,
+        full=args.full,
+        seed=args.seed,
+        teams=args.teams,
+    )
+    print(format_report(result))
+    return 0 if result.ok else 1
+
+
 def cmd_fetch_data(args: argparse.Namespace) -> int:
     """Download the facts snapshot for a season (release asset)."""
     import gzip
@@ -622,6 +639,22 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8000)
     serve.set_defaults(func=cmd_serve)
+
+    check = sub.add_parser(
+        "check-bot", help="run a bot for a few days and report errors and timings"
+    )
+    check.add_argument("spec", help="module:Class (constructed without argument)")
+    check.add_argument(
+        "--db", default=os.environ.get("HOCKEY_DB", str(DEFAULT_DB))
+    )
+    check.add_argument("--season", default="2025-26")
+    check.add_argument("--prior", default="2024-25")
+    check.add_argument("--start-week", type=int, default=1)
+    check.add_argument("--days", type=int, default=10)
+    check.add_argument("--full", action="store_true", help="play the whole season")
+    check.add_argument("--seed", type=int, default=42)
+    check.add_argument("--teams", type=int, default=6)
+    check.set_defaults(func=cmd_check_bot)
 
     notify = sub.add_parser("notify", help="post a weekly summary to a Discord webhook")
     notify.add_argument("--league", default=DEFAULT_LEAGUE)
