@@ -201,7 +201,10 @@ def cmd_draft(args: argparse.Namespace) -> int:
         # Chaque événement est journalisé ; l'état et le log avancent pick par
         # pick pour que le viewer live suive sans attendre la fin.
         store.append_draft_event(event)
-        if event.get("event") == "pick":
+        if event.get("event") == "draft_start":
+            # l'état passe en phase draft avant le premier pick
+            store.save(state)
+        elif event.get("event") == "pick":
             store.save(state)
             if engine.log:
                 store.append_log([engine.log[-1]], 0)
