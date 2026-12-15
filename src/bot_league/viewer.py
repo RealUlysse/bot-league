@@ -496,15 +496,15 @@ function render(data) {
     const photo = p.player != null
       ? "<img class='avatar' loading='lazy' alt='' src='https://assets.nhle.com/mugs/nhl/latest/" + p.player + ".png' onerror=this.remove()>"
       : "";
+    const auto = p.auto ? " <span class='pill'>auto</span>" : "";
     return "<tr><td>" + p.round + "</td><td>" + p.pick + "</td><td>" + esc(data.teams[p.team] || p.team) +
       "</td><td><div class='player'>" + photo + "<div class='pinfo'><div class='pname'>" +
-      esc(p.name || p.player) + "</div><div class='pmeta'>" + esc(pos) + "</div></div></div></td>" +
-      "<td>" + esc(stats) + "</td><td class='" + (p.auto ? "auto" : "") + "'>" +
-      (p.auto ? "auto" : "") + "</td></tr>";
+      esc(p.name || p.player) + auto + "</div><div class='pmeta'>" + esc(pos) + "</div></div></div></td>" +
+      "<td>" + esc(stats) + "</td></tr>";
   }).join("");
   document.getElementById("draft-picks").innerHTML =
     "<table><tr><th>R</th><th>#</th><th>Équipe</th><th>Joueur</th><th>Stats " +
-    esc(data.prior_season || "") + "</th><th></th></tr>" + rows + "</table>";
+    esc(data.prior_season || "") + "</th></tr>" + rows + "</table>";
   const rosters = data.order.length ? data.order : Object.keys(data.teams);
   document.getElementById("draft-rosters").innerHTML = rosters.map(id => {
     const r = data.rosters[id] || {name: id, players: []};
