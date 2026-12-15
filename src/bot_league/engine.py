@@ -12,7 +12,7 @@ import time
 import uuid
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .data import (
     SeasonData,
@@ -202,16 +202,37 @@ class Engine:
         self.warm_up_timings = timings
         return timings
 
-    def draft(self) -> None:
+    def draft(
+        self,
+        *,
+        on_event: Callable[[dict[str, Any]], None] | None = None,
+        min_pick_seconds: float = 0.0,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        """Draft snake. ``on_event`` reçoit on_the_clock / pick en direct.
+
+        ``min_pick_seconds`` impose une durée minimale par pick (le temps que ça
+        se voie) ; le délai de réponse du bot reste ``turn_timeout_s`` et un bot
+        qui dépasse est remplacé par un pick automatique.
+        """
+        emit = on_event or (lambda _event: None)
         self.warm_up_bots()
         self.state.phase = "draft"
         order = list(self.state.teams)
         self.rng.shuffle(order)
+        self.state.draft_order = list(order)
+        rounds = draft_rounds(self.rules.roster)
+        total_picks = rounds * len(order)
+        emit({"event": "draft_start", "order": list(order), "rounds": rounds,
+              "total": total_picks})
         pick_number = 0
-        for round_index in range(draft_rounds(self.rules.roster)):
+        for round_index in range(rounds):
             sequence = order if round_index % 2 == 0 else list(reversed(order))
             for team_id in sequence:
                 pick_number += 1
+                started = time.monotonic()
+                emit({"event": "on_the_clock", "round": round_index + 1,
+                      "pick": pick_number, "team": team_id})
                 ctx = DraftContext(
                     round=round_index + 1,
                     pick_number=pick_number,
@@ -226,30 +247,31 @@ class Engine:
                     None,
                 )
                 if isinstance(pick, DraftPick) and self._apply_pick(team_id, pick.player):
-                    self.log.append(
-                        {
-                            "event": "draft",
-                            "round": round_index + 1,
-                            "team": team_id,
-                            "auto": False,
-                            "player": pick.player,
-                        }
-                    )
+                    chosen = pick.player
+                    auto = False
                 else:
-                    auto_player = self._fallback_pick(team_id)
-                    self.log.append(
-                        {
-                            "event": "draft",
-                            "round": round_index + 1,
-                            "team": team_id,
-                            "auto": True,
-                            "player": auto_player,
-                        }
-                    )
+                    chosen = self._fallback_pick(team_id)
+                    auto = True
+                entry = {
+                    "event": "draft",
+                    "round": round_index + 1,
+                    "team": team_id,
+                    "auto": auto,
+                    "player": chosen,
+                }
+                self.log.append(entry)
+                remaining = min_pick_seconds - (time.monotonic() - started)
+                if remaining > 0:
+                    sleep(remaining)
+                info = self.data.players.get(chosen) if chosen is not None else None
+                emit({"event": "pick", "round": round_index + 1,
+                      "pick": pick_number, "team": team_id, "player": chosen,
+                      "name": info.name if info else None, "auto": auto})
         self.state.phase = "season"
         self.state.week = 1
         self.state.matchups = self.schedule[0]
         self.set_lineup(0)
+        emit({"event": "draft_end"})
 
     def _apply_pick(self, team_id: str, player_id: int) -> bool:
         card = self._fa_index.get(player_id)

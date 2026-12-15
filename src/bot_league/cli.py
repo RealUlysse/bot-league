@@ -195,9 +195,21 @@ def cmd_draft(args: argparse.Namespace) -> int:
     store, state, engine, _ = _open(args)
     if state.phase != "preseason":
         raise SystemExit(f"draft already done (phase={state.phase})")
-    engine.draft()
+    min_pick = float(getattr(args, "min_pick_seconds", 0.0) or 0.0)
+
+    def on_event(event: dict[str, Any]) -> None:
+        # Chaque événement est journalisé ; l'état et le log avancent pick par
+        # pick pour que le viewer live suive sans attendre la fin.
+        store.append_draft_event(event)
+        if event.get("event") == "pick":
+            store.save(state)
+            if engine.log:
+                store.append_log([engine.log[-1]], 0)
+        elif event.get("event") == "draft_end":
+            store.save(state)
+
+    engine.draft(on_event=on_event, min_pick_seconds=min_pick)
     store.save(state)
-    store.append_log(engine.log, 0)
     store.save_lineups(state.season, engine.lineups_log)
 
     print(f"draft complete, {len(engine.log)} picks")
@@ -476,6 +488,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     draft = sub.add_parser("draft", help="run the snake draft")
     draft.add_argument("--league", default=DEFAULT_LEAGUE)
+    draft.add_argument(
+        "--min-pick-seconds",
+        type=float,
+        default=0.0,
+        help="durée minimale par pick (le temps que ça se voie)",
+    )
     draft.add_argument("--bots", default=None, help="override the configured bots")
     draft.add_argument(
         "--runner", choices=["inprocess", "subprocess"], default="inprocess"

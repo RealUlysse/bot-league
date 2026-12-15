@@ -34,6 +34,12 @@ CREATE TABLE IF NOT EXISTS actions_log (
     reason TEXT,
     payload TEXT
 );
+CREATE TABLE IF NOT EXISTS draft_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    payload TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS lineups (
     season TEXT NOT NULL,
     week INTEGER NOT NULL,
@@ -139,6 +145,32 @@ class LeagueStore:
     # ------------------------------------------------------------------ #
     # Lineups (historique)
     # ------------------------------------------------------------------ #
+
+    def append_draft_event(self, event: dict[str, Any]) -> None:
+        """Journalise un événement de draft en direct (on_the_clock, pick...)."""
+        payload = {key: value for key, value in event.items() if key != "event"}
+        self.conn.execute(
+            "INSERT INTO draft_events (ts, kind, payload) VALUES (?, ?, ?)",
+            (_now(), str(event.get("event") or "event"), json.dumps(payload)),
+        )
+        self.conn.commit()
+
+    def draft_events(self, limit: int = 5000) -> list[dict[str, Any]]:
+        try:
+            rows = self.conn.execute(
+                "SELECT id, ts, kind, payload FROM draft_events ORDER BY id LIMIT ?",
+                (limit,),
+            ).fetchall()
+        except sqlite3.OperationalError:
+            return []
+        out: list[dict[str, Any]] = []
+        for event_id, ts, kind, payload in rows:
+            item = json.loads(payload or "{}")
+            item["event"] = kind
+            item["ts"] = ts
+            item["id"] = event_id
+            out.append(item)
+        return out
 
     def save_lineups(self, season: str, entries: list[dict[str, Any]]) -> None:
         if not entries:

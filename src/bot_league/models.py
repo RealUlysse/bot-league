@@ -72,6 +72,7 @@ class LeagueState(BaseModel):
     week: int = 0
     current_date: date | None = None
     phase: Literal["preseason", "draft", "season", "final"] = "preseason"
+    draft_order: list[str] = Field(default_factory=list)
     rules: LeagueRules
     teams: dict[str, TeamState] = Field(default_factory=dict)
     free_agents: list[PlayerCard] = Field(default_factory=list)

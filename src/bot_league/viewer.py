@@ -14,7 +14,7 @@ import json
 import os
 import re
 import sqlite3
-from datetime import date
+from datetime import date, datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -32,7 +32,7 @@ from .data import (
 )
 from .history import Period, SlotFP, day_period, season_totals, week_dates, week_period
 from .models import LeagueState, TeamState
-from .rules import slot_position
+from .rules import draft_rounds, slot_position
 from .scoring import goalie_points, skater_points
 
 SKATER_COLUMNS = (
@@ -96,6 +96,7 @@ def _page(title: str, body: str) -> str:
   <h1>Bot League</h1>
   <nav>
     <a href="/">Classement</a>
+    <a href="/draft">Draft</a>
     <a href="/managers">Managers</a>
     <a href="/players">Joueurs</a>
     <a href="/log">Journal</a>
@@ -296,6 +297,150 @@ class Viewer:
         for week, team, slot, player in rows:
             out.setdefault((int(week), team), {})[slot] = player
         return out
+
+    def draft_events(self) -> list[dict[str, Any]]:
+        conn = self._conn()
+        try:
+            rows = conn.execute(
+                "SELECT id, ts, kind, payload FROM draft_events ORDER BY id"
+            ).fetchall()
+        except sqlite3.OperationalError:
+            return []
+        finally:
+            conn.close()
+        events: list[dict[str, Any]] = []
+        for event_id, ts, kind, payload in rows:
+            try:
+                item = json.loads(payload or "{}")
+            except (TypeError, ValueError):
+                item = {}
+            item.update({"event": kind, "ts": ts, "id": event_id})
+            events.append(item)
+        return events
+
+    def draft_json(self) -> dict[str, Any]:
+        """Tout ce qu'il faut pour la page /draft : état, ordre, picks."""
+        state = self.load()
+        events = self.draft_events()
+        picks = [event for event in events if event.get("event") == "pick"]
+        clocks = [event for event in events if event.get("event") == "on_the_clock"]
+        started = next(
+            (event for event in events if event.get("event") == "draft_start"), None
+        )
+        order = state.draft_order or (started.get("order") if started else []) or []
+        on_clock = None
+        if clocks and (not picks or clocks[-1]["id"] > picks[-1]["id"]):
+            on_clock = clocks[-1]
+        rounds = draft_rounds(state.rules.roster)
+        total = rounds * len(state.teams)
+        rosters = {
+            team_id: {
+                "name": team.name,
+                "players": [
+                    self.name(slot.player)
+                    for slot in team.roster
+                    if slot.player is not None
+                ],
+            }
+            for team_id, team in state.teams.items()
+        }
+        return {
+            "season": state.season,
+            "phase": state.phase,
+            "order": order,
+            "rounds": rounds,
+            "pick": len(picks),
+            "total": total,
+            "on_clock": on_clock,
+            "turn_timeout_s": state.rules.turn_timeout_s,
+            "now": datetime.now(timezone.utc).isoformat(),
+            "picks": picks,
+            "rosters": rosters,
+            "teams": {team_id: team.name for team_id, team in state.teams.items()},
+        }
+
+    def draft_page(self) -> str:
+        body = """
+<style>
+#draft-clock { font-size: 1.1rem; }
+#pick-list td.auto { color: #c66; }
+#draft-rosters { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 1rem; }
+#draft-rosters .team { border: 1px solid color-mix(in srgb, canvastext 20%, transparent); padding: .5rem .8rem; border-radius: .4rem; }
+#draft-rosters h3 { margin: .2rem 0 .4rem; font-size: 1rem; }
+#draft-rosters ul { margin: 0; padding-left: 1.1rem; font-size: .9rem; }
+.on-clock { font-weight: 700; }
+</style>
+<p class="muted" id="draft-status">Chargement…</p>
+<p id="draft-clock"></p>
+<div id="draft-picks"></div>
+<h2>Rosters en construction</h2>
+<div id="draft-rosters"></div>
+<script>
+const ORDER = [];
+let offset = 0;
+function esc(v) { return String(v ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
+function fmtClock(sec) {
+  const s = Math.max(0, Math.ceil(sec));
+  return Math.floor(s/60) + ":" + String(s%60).padStart(2, "0");
+}
+function renderClock(data) {
+  const el = document.getElementById("draft-clock");
+  const oc = data.on_clock;
+  if (!oc) { el.textContent = ""; return; }
+  const serverNow = Date.parse(data.now);
+  const at = Date.parse(oc.ts);
+  const elapsed = (serverNow - at) / 1000 + offset;
+  const remaining = data.turn_timeout_s - elapsed;
+  const team = data.teams[oc.team] || oc.team;
+  el.innerHTML = "Ronde " + oc.round + " · pick " + oc.pick + "/" + data.total +
+    " · <span class='on-clock'>" + esc(team) + "</span> au choix — " +
+    fmtClock(remaining) + " restantes";
+}
+function render(data) {
+  const status = document.getElementById("draft-status");
+  if (data.phase === "preseason" && data.pick === 0) {
+    status.textContent = "Le draft n'a pas encore commencé (" + data.total + " picks, " + Object.keys(data.teams).length + " équipes).";
+  } else if (data.phase === "draft") {
+    status.textContent = "Draft en cours — " + data.pick + " / " + data.total + " picks.";
+  } else {
+    status.textContent = "Draft terminé — " + data.pick + " / " + data.total + " picks.";
+  }
+  renderClock(data);
+  const rows = data.picks.map(p =>
+    "<tr><td>" + p.round + "</td><td>" + p.pick + "</td><td>" + esc(data.teams[p.team] || p.team) +
+    "</td><td>" + esc(p.name || p.player) + "</td><td class='" + (p.auto ? "auto" : "") + "'>" +
+    (p.auto ? "auto" : "") + "</td></tr>").join("");
+  document.getElementById("draft-picks").innerHTML =
+    "<table><tr><th>R</th><th>#</th><th>Équipe</th><th>Joueur</th><th></th></tr>" + rows + "</table>";
+  const rosters = data.order.length ? data.order : Object.keys(data.teams);
+  document.getElementById("draft-rosters").innerHTML = rosters.map(id => {
+    const r = data.rosters[id] || {name: id, players: []};
+    return "<div class='team'><h3>" + esc(r.name) + "</h3><ul>" +
+      r.players.map(p => "<li>" + esc(p) + "</li>").join("") + "</ul></div>";
+  }).join("");
+}
+async function refresh() {
+  try {
+    const response = await fetch("/draft.json", {cache: "no-store"});
+    if (!response.ok) return;
+    const data = await response.json();
+    offset = (Date.parse(data.now) - Date.now()) / 1000;
+    render(data);
+    window._draftData = data;
+  } catch (err) { /* on réessaie au prochain tick */ }
+}
+setInterval(() => {
+  const data = window._draftData;
+  if (data && data.on_clock) {
+    const serverNow = Date.parse(data.now);
+    renderClock(data);
+  }
+}, 250);
+setInterval(refresh, 1500);
+refresh();
+</script>
+"""
+        return _page("Draft", body)
 
     def _weeks_played(self, state: LeagueState) -> int:
         per_week = max(1, len(state.teams) // 2)
@@ -934,6 +1079,13 @@ def _make_handler(viewer: Viewer):
                     return self._send(200, viewer.home())
                 if path == "/players":
                     return self._send(200, viewer.players_page())
+                if path == "/draft":
+                    return self._send(200, viewer.draft_page())
+                if path == "/draft.json":
+                    return self._send(
+                        200, json.dumps(viewer.draft_json()),
+                        "application/json; charset=utf-8",
+                    )
                 if path == "/trades":
                     return self._send(200, viewer.trades())
                 if path == "/log":
