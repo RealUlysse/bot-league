@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import importlib
 import os
+import secrets
 import subprocess
 import sys
 from datetime import date
@@ -12,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .availability import build_history
-from .data import connect_ro, load_player_info, load_season, truncate_weeks
+from .data import connect_ro, load_player_info, load_season, slice_weeks, truncate_weeks
 from .engine import Engine, state_results
 from .history import verify_results
 from .models import LeagueState
@@ -112,6 +113,9 @@ def _open(args: argparse.Namespace) -> tuple[LeagueStore, LeagueState, Any, dict
     state = store.load()
     meta = store.meta()
     data = load_season(meta["db"], state.season, meta.get("prior"))
+    start_week = int(meta.get("start_week") or 1)
+    if start_week > 1:
+        slice_weeks(data, start_week)
     teams = {team_id: team.name for team_id, team in state.teams.items()}
     config = meta.get("bots") or {}
     if getattr(args, "bots", None):
@@ -119,7 +123,7 @@ def _open(args: argparse.Namespace) -> tuple[LeagueStore, LeagueState, Any, dict
     bots = _bots_from_config(config, teams, meta.get("prior"))
     engine = Engine(
         data=data,
-        rules=LeagueRules(),
+        rules=state.rules,
         teams=teams,
         bots=bots,
         seed=int(meta["seed"]),
@@ -150,20 +154,26 @@ def cmd_init(args: argparse.Namespace) -> int:
         raise SystemExit(f"{args.league} already initialised; use --force to overwrite")
 
     data = load_season(db, args.season, args.prior)
+    start_week = max(1, int(args.start_week or 1))
+    if start_week > 1:
+        slice_weeks(data, start_week)
     teams = _parse_teams(args.teams)
+    seed = args.seed if args.seed is not None else secrets.randbelow(2**31 - 1)
+    rules = LeagueRules(teams=len(teams), season_weeks=len(data.weeks))
     engine = Engine(
         data=data,
-        rules=LeagueRules(),
+        rules=rules,
         teams=teams,
         bots={},
-        seed=args.seed,
+        seed=seed,
         data_path=db,
     )
     store.save(engine.state)
     store.set_meta("db", str(db.resolve()))
     store.set_meta("prior", args.prior)
-    store.set_meta("seed", args.seed)
+    store.set_meta("seed", seed)
     store.set_meta("season", args.season)
+    store.set_meta("start_week", start_week)
     store.set_meta("availability", args.availability)
     config = (
         _parse_bot_config(args.bots, list(teams))
@@ -172,7 +182,10 @@ def cmd_init(args: argparse.Namespace) -> int:
     )
     store.set_meta("bots", config)
     print(f"league initialised: {args.league}")
-    print(f"season={args.season} prior={args.prior} teams={len(teams)} seed={args.seed}")
+    print(
+        f"season={args.season} prior={args.prior} teams={len(teams)} seed={seed}"
+        f" weeks={len(data.weeks)} start_week={start_week}"
+    )
     for team_id, spec in config.items():
         print(f"  {team_id}: {spec}")
     return 0
@@ -322,6 +335,9 @@ def cmd_verify(args: argparse.Namespace) -> int:
     state = store.load()
     meta = store.meta()
     data = load_season(meta["db"], state.season)
+    start_week = int(meta.get("start_week") or 1)
+    if start_week > 1:
+        slice_weeks(data, start_week)
     lineups = store.load_lineups(state.season)
     problems = verify_results(
         data,
@@ -384,6 +400,8 @@ def cmd_simulate(args: argparse.Namespace) -> int:
         raise SystemExit(f"database not found: {db}")
 
     data = load_season(db, args.season, args.prior)
+    if getattr(args, "start_week", 1) and args.start_week > 1:
+        slice_weeks(data, args.start_week)
     if args.weeks:
         truncate_weeks(data, args.weeks)
 
@@ -393,7 +411,7 @@ def cmd_simulate(args: argparse.Namespace) -> int:
 
     engine = Engine(
         data=data,
-        rules=LeagueRules(),
+        rules=LeagueRules(teams=len(teams), season_weeks=len(data.weeks)),
         teams=teams,
         bots=bots,
         seed=args.seed,
@@ -430,7 +448,19 @@ def build_parser() -> argparse.ArgumentParser:
     init.add_argument("--season", default="2025-26")
     init.add_argument("--prior", default="2024-25")
     init.add_argument("--teams", default="alpha,beta,gamma,delta,epsilon,zeta")
-    init.add_argument("--seed", type=int, default=42)
+    init.add_argument(
+        "--seed",
+        type=int,
+        default=None,
+        help="draft order seed; drawn at random and printed when omitted",
+    )
+    init.add_argument(
+        "--start-week",
+        type=int,
+        default=1,
+        help="first week of the season to play (1-based); a mid-season draft "
+        "starts on the weeks that remain",
+    )
     init.add_argument(
         "--bots",
         default=None,
@@ -522,6 +552,7 @@ def build_parser() -> argparse.ArgumentParser:
     sim.add_argument("--prior", default="2024-25")
     sim.add_argument("--teams", default="alpha,beta,gamma,delta,epsilon,zeta")
     sim.add_argument("--weeks", type=int, default=None)
+    sim.add_argument("--start-week", type=int, default=1)
     sim.add_argument("--seed", type=int, default=42)
     sim.add_argument("--bots", default=DEFAULT_BOT)
     sim.add_argument(

@@ -28,6 +28,7 @@ from .data import (
     load_player_info,
     load_season,
     load_totals_until,
+    slice_weeks,
 )
 from .history import Period, SlotFP, day_period, season_totals, week_dates, week_period
 from .models import LeagueState, TeamState
@@ -121,6 +122,7 @@ class Viewer:
         self.statuses = statuses
         self._data: SeasonData | None = None
         self._data_mtime: float | None = None
+        self._start_week: int | None = None
 
     # ------------------------------------------------------------------ #
 
@@ -129,7 +131,15 @@ class Viewer:
             return None
         mtime = os.path.getmtime(self.data_path)
         if self._data is None or self._data.season != season or mtime != self._data_mtime:
-            self._data = load_season(self.data_path, season)
+            data = load_season(self.data_path, season)
+            if self._start_week is None:
+                try:
+                    self._start_week = int(_read_meta(self.league_path).get("start_week") or 1)
+                except Exception:
+                    self._start_week = 1
+            if self._start_week > 1:
+                slice_weeks(data, self._start_week)
+            self._data = data
             self._data_mtime = mtime
         return self._data
 
