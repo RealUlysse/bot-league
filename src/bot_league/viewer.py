@@ -401,6 +401,7 @@ class Viewer:
                 "name": team.name,
                 "players": [
                     {
+                        "id": slot.player,
                         "name": self.name(slot.player),
                         "positions": self._player_positions(slot.player),
                     }
@@ -437,7 +438,10 @@ class Viewer:
 #draft-rosters { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 1rem; }
 #draft-rosters .team { border: 1px solid color-mix(in srgb, canvastext 20%, transparent); padding: .5rem .8rem; border-radius: .4rem; }
 #draft-rosters h3 { margin: .2rem 0 .4rem; font-size: 1rem; }
-#draft-rosters ul { margin: 0; padding-left: 1.1rem; font-size: .9rem; }
+#draft-rosters ul { margin: 0; padding-left: 0; font-size: .9rem; list-style: none; }
+#draft-rosters li { display: flex; align-items: center; gap: .45rem; margin: .15rem 0; }
+#draft-rosters .avatar { width: 26px; height: 26px; }
+#draft-rosters .rpos { display: inline-block; min-width: 3.1rem; opacity: .65; font-size: .78rem; }
 .on-clock { font-weight: 700; }
 </style>
 <p class="muted" id="draft-status">Chargement…</p>
@@ -505,7 +509,11 @@ function render(data) {
   document.getElementById("draft-rosters").innerHTML = rosters.map(id => {
     const r = data.rosters[id] || {name: id, players: []};
     return "<div class='team'><h3>" + esc(r.name) + "</h3><ul>" +
-      r.players.map(p => "<li>" + esc((p.positions || []).join("/")) + " " + esc(p.name) + "</li>").join("") +
+      r.players.map(p =>
+        "<li><img class='avatar' loading='lazy' alt='' src='https://assets.nhle.com/mugs/nhl/latest/" +
+        p.id + ".png' onerror=this.remove()>" +
+        "<span class='rpos'>" + esc((p.positions || []).join("/")) + "</span>" +
+        "<span>" + esc(p.name) + "</span></li>").join("") +
       "</ul></div>";
   }).join("");
 }
