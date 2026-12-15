@@ -87,9 +87,10 @@ def test_draft_events_are_persisted(tmp_path):
     assert kinds[0] == "draft_start"
     assert kinds.count("pick") == 8
     assert kinds[-1] == "draft_end"
+    from bot_league.data import load_player_info
     from bot_league.viewer import Viewer
 
-    viewer = Viewer(path)
+    viewer = Viewer(path, players=load_player_info(db), data_path=db)
     payload = viewer.draft_json()
     assert payload["pick"] == 8
     assert payload["total"] == 8
@@ -97,3 +98,12 @@ def test_draft_events_are_persisted(tmp_path):
     assert len(payload["picks"]) == 8
     assert payload["rosters"]["alpha"]["players"]
     assert "/draft" in viewer.draft_page()
+
+    # Positions et stats de l'année précédente sur chaque pick.
+    pick = payload["picks"][0]
+    assert pick["positions"], "positions du joueur"
+    assert pick["prior"] is not None, "stats de la saison précédente"
+    assert pick["prior"]["gp"] == 4.0
+    assert pick["prior"]["fp"] > 0
+    first_roster = payload["rosters"]["alpha"]["players"][0]
+    assert "positions" in first_roster and "name" in first_roster

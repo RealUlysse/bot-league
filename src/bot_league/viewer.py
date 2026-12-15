@@ -23,11 +23,13 @@ from urllib.parse import parse_qs, urlparse
 from .data import (
     PlayerInfo,
     SeasonData,
+    connect_ro,
     load_day_games,
     load_historical_availability,
     load_player_info,
     load_season,
     load_totals_until,
+    player_totals,
     slice_weeks,
 )
 from .history import Period, SlotFP, day_period, season_totals, week_dates, week_period
@@ -124,6 +126,7 @@ class Viewer:
         self._data: SeasonData | None = None
         self._data_mtime: float | None = None
         self._start_week: int | None = None
+        self._prior_stats: dict[str, dict[int, dict[str, float]]] = {}
 
     # ------------------------------------------------------------------ #
 
@@ -318,10 +321,58 @@ class Viewer:
             events.append(item)
         return events
 
+    def _prior_totals(self, season: str) -> dict[int, dict[str, float]]:
+        """Totaux de la saison précédente (stats « de l'an passé »)."""
+        if season in self._prior_stats:
+            return self._prior_stats[season]
+        out: dict[int, dict[str, float]] = {}
+        if self.data_path is not None and self.data_path.exists():
+            year = int(str(season).split("-")[0])
+            prior = f"{year - 1}-{str(year)[-2:]}"
+            try:
+                conn = connect_ro(self.data_path)
+                try:
+                    out = player_totals(conn, prior)
+                finally:
+                    conn.close()
+            except Exception:  # pragma: no cover - base absente ou illisible
+                out = {}
+        self._prior_stats[season] = out
+        return out
+
+    def _player_positions(self, player_id: int | None) -> list[str]:
+        if player_id is None:
+            return []
+        info = self.players.get(player_id)
+        if info is None or not info.positions:
+            return []
+        return sorted(info.positions, key=lambda p: POSITION_ORDER.get(p, 99))
+
+    @staticmethod
+    def _prior_fp(stats: dict[str, Any], scoring: dict[str, float]) -> float:
+        kind = stats.get("kind")
+        if kind == "goalie":
+            return (
+                float(stats.get("wins") or 0) * float(scoring.get("W", 0))
+                + float(stats.get("ga") or 0) * float(scoring.get("GA", 0))
+                + float(stats.get("sv") or 0) * float(scoring.get("SV", 0))
+                + float(stats.get("shutouts") or 0) * float(scoring.get("SHO", 0))
+            )
+        return (
+            float(stats.get("g") or 0) * float(scoring.get("G", 0))
+            + float(stats.get("a") or 0) * float(scoring.get("A", 0))
+            + float(stats.get("ppp") or 0) * float(scoring.get("PPP", 0))
+            + float(stats.get("sog") or 0) * float(scoring.get("SOG", 0))
+            + float(stats.get("hits") or 0) * float(scoring.get("HIT", 0))
+            + float(stats.get("blocks") or 0) * float(scoring.get("BLK", 0))
+        )
+
     def draft_json(self) -> dict[str, Any]:
         """Tout ce qu'il faut pour la page /draft : état, ordre, picks."""
         state = self.load()
         events = self.draft_events()
+        prior = self._prior_totals(state.season)
+        scoring = state.rules.scoring
         picks = [event for event in events if event.get("event") == "pick"]
         clocks = [event for event in events if event.get("event") == "on_the_clock"]
         started = next(
@@ -333,11 +384,26 @@ class Viewer:
             on_clock = clocks[-1]
         rounds = draft_rounds(state.rules.roster)
         total = rounds * len(state.teams)
+        enriched_picks = []
+        for pick in picks:
+            player_id = pick.get("player")
+            stats = prior.get(int(player_id)) if player_id is not None else None
+            enriched = dict(pick)
+            enriched["positions"] = self._player_positions(player_id)
+            enriched["prior"] = (
+                {**stats, "fp": round(self._prior_fp(stats, scoring), 1)}
+                if stats
+                else None
+            )
+            enriched_picks.append(enriched)
         rosters = {
             team_id: {
                 "name": team.name,
                 "players": [
-                    self.name(slot.player)
+                    {
+                        "name": self.name(slot.player),
+                        "positions": self._player_positions(slot.player),
+                    }
                     for slot in team.roster
                     if slot.player is not None
                 ],
@@ -346,6 +412,10 @@ class Viewer:
         }
         return {
             "season": state.season,
+            "prior_season": (
+                f"{int(str(state.season).split('-')[0]) - 1}-"
+                f"{str(int(str(state.season).split('-')[0]))[-2:]}"
+            ),
             "phase": state.phase,
             "order": order,
             "rounds": rounds,
@@ -354,7 +424,7 @@ class Viewer:
             "on_clock": on_clock,
             "turn_timeout_s": state.rules.turn_timeout_s,
             "now": datetime.now(timezone.utc).isoformat(),
-            "picks": picks,
+            "picks": enriched_picks,
             "rosters": rosters,
             "teams": {team_id: team.name for team_id, team in state.teams.items()},
         }
@@ -406,17 +476,37 @@ function render(data) {
     status.textContent = "Draft terminé — " + data.pick + " / " + data.total + " picks.";
   }
   renderClock(data);
-  const rows = data.picks.map(p =>
-    "<tr><td>" + p.round + "</td><td>" + p.pick + "</td><td>" + esc(data.teams[p.team] || p.team) +
-    "</td><td>" + esc(p.name || p.player) + "</td><td class='" + (p.auto ? "auto" : "") + "'>" +
-    (p.auto ? "auto" : "") + "</td></tr>").join("");
+  const rows = data.picks.map(p => {
+    const pos = (p.positions || []).join("/");
+    const s = p.prior;
+    let stats = "—";
+    if (s) {
+      if (s.kind === "goalie") {
+        stats = "MJ " + s.gp + " · W " + s.wins + " · GA " + s.ga + " · SV " + s.sv + " · BL " + s.shutouts;
+      } else {
+        stats = "MJ " + s.gp + " · B " + s.g + " · P " + s.a + " · PPP " + s.ppp +
+                " · T " + s.sog + " · HIT " + s.hits + " · BLK " + s.blocks;
+      }
+      stats += " · FP " + s.fp;
+    }
+    const photo = p.player != null
+      ? "<img class='avatar' loading='lazy' alt='' src='https://assets.nhle.com/mugs/nhl/latest/" + p.player + ".png' onerror=\"this.style.display='none'\">"
+      : "";
+    return "<tr><td>" + p.round + "</td><td>" + p.pick + "</td><td>" + esc(data.teams[p.team] || p.team) +
+      "</td><td><div class='player'>" + photo + "<div class='pinfo'><div class='pname'>" +
+      esc(p.name || p.player) + "</div><div class='pmeta'>" + esc(pos) + "</div></div></div></td>" +
+      "<td>" + esc(stats) + "</td><td class='" + (p.auto ? "auto" : "") + "'>" +
+      (p.auto ? "auto" : "") + "</td></tr>";
+  }).join("");
   document.getElementById("draft-picks").innerHTML =
-    "<table><tr><th>R</th><th>#</th><th>Équipe</th><th>Joueur</th><th></th></tr>" + rows + "</table>";
+    "<table><tr><th>R</th><th>#</th><th>Équipe</th><th>Joueur</th><th>Stats " +
+    esc(data.prior_season || "") + "</th><th></th></tr>" + rows + "</table>";
   const rosters = data.order.length ? data.order : Object.keys(data.teams);
   document.getElementById("draft-rosters").innerHTML = rosters.map(id => {
     const r = data.rosters[id] || {name: id, players: []};
     return "<div class='team'><h3>" + esc(r.name) + "</h3><ul>" +
-      r.players.map(p => "<li>" + esc(p) + "</li>").join("") + "</ul></div>";
+      r.players.map(p => "<li>" + esc((p.positions || []).join("/")) + " " + esc(p.name) + "</li>").join("") +
+      "</ul></div>";
   }).join("");
 }
 async function refresh() {
