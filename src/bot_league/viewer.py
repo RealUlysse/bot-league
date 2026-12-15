@@ -435,13 +435,15 @@ class Viewer:
 <style>
 #draft-clock { font-size: 1.1rem; }
 #pick-list td.auto { color: #c66; }
-#draft-rosters { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 1rem; }
+#draft-rosters { display: grid; grid-template-columns: repeat(auto-fit, minmax(17.5rem, 1fr)); gap: 1rem; }
 #draft-rosters .team { border: 1px solid color-mix(in srgb, canvastext 20%, transparent); padding: .5rem .8rem; border-radius: .4rem; }
 #draft-rosters h3 { margin: .2rem 0 .4rem; font-size: 1rem; }
 #draft-rosters ul { margin: 0; padding-left: 0; font-size: .9rem; list-style: none; }
-#draft-rosters li { display: flex; align-items: center; gap: .45rem; margin: .15rem 0; }
+#draft-rosters li { display: grid; grid-template-columns: 26px 4.9rem minmax(0, 1fr);
+  align-items: center; column-gap: .5rem; margin: .15rem 0; }
 #draft-rosters .avatar { width: 26px; height: 26px; }
-#draft-rosters .rpos { display: inline-block; min-width: 3.1rem; opacity: .65; font-size: .78rem; }
+#draft-rosters .rpos { min-width: 0; white-space: nowrap; opacity: .65; font-size: .78rem; }
+#draft-rosters li span:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .on-clock { font-weight: 700; }
 </style>
 <p class="muted" id="draft-status">Chargement…</p>
