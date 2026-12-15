@@ -24,7 +24,11 @@ cd ../bot-league && python3 -m venv .venv && .venv/bin/pip install -e .
 
 Toutes les méthodes sont optionnelles sauf `manifest`. Le moteur teste leur
 présence et ignore un bot qui plante (timeout : 30 s par tour, 600 s pour
-`update_model`).
+`update_model` et `warm_up`).
+
+`warm_up(ctx)` est appelé une fois juste avant le premier pick du draft, avec
+le même délai large que `update_model` : c'est le moment de calculer et mettre
+en cache ce que `make_pick` relira — le temps d'un pick n'est que de 30 s.
 
 ```python
 from bot_league.models import (
@@ -36,6 +40,9 @@ from bot_league.models import (
 class MonBot:
     def manifest(self) -> Manifest:
         return Manifest(name="mon-bot", version="0.1", notes="ce qu'il fait")
+
+    def warm_up(self, ctx) -> None:           # 1×, juste avant le 1er pick
+        ...
 
     def update_model(self, ctx) -> None:      # 1×/jour, avant les tours
         ...

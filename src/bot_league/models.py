@@ -114,6 +114,15 @@ class BaseContext(BaseModel):
     data_path: Path
     snapshot_id: str
     statuses: dict[int, str] = Field(default_factory=dict)  # joueurs du roster
+    # Dossier persistant du bot (caches, modèles). Le même pour tous ses appels.
+    workspace: Path | None = None
+
+
+class WarmUpContext(BaseContext):
+    """Appelé une fois avant le premier pick du draft (timeout large)."""
+
+    phase: Literal["warm_up"] = "warm_up"
+    workspace: Path
 
 
 class ModelUpdateContext(BaseContext):

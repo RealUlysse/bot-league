@@ -45,6 +45,9 @@ class LeagueRules(BaseModel):
     rounds_on_monday: int = 5
     turn_timeout_s: int = 30
     model_update_timeout_s: int = 600
+    # Un bot qui projette au premier pick n'a pas 30 s pour le faire : le
+    # warm-up avant le draft a le même délai que update_model.
+    warm_up_timeout_s: int = 600
     lineup_lock: str = "weekly"
     trade_deadline_week: int | None = None
 

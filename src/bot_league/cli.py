@@ -203,7 +203,9 @@ def cmd_draft(args: argparse.Namespace) -> int:
     print(f"draft complete, {len(engine.log)} picks")
     for team_id, team in state.teams.items():
         picks = [slot.player for slot in team.roster if slot.player is not None]
-        print(f"  {team.name:<12} {len(picks)} players")
+        warm = engine.warm_up_timings.get(team_id)
+        suffix = f"  warm-up {warm:.1f}s" if warm is not None else ""
+        print(f"  {team.name:<12} {len(picks)} players{suffix}")
     return 0
 
 

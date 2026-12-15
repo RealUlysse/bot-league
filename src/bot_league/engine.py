@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import random
+import time
 import uuid
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -41,6 +42,7 @@ from .models import (
     TradeOffer,
     TradeStatus,
     TurnContext,
+    WarmUpContext,
 )
 from .rules import (
     LeagueRules,
@@ -84,6 +86,7 @@ class Engine:
         ).hexdigest()[:12]
         self.log: list[dict[str, Any]] = []
         self.lineups_log: list[dict[str, Any]] = []
+        self.warm_up_timings: dict[str, float] = {}
         self.state = state if state is not None else self._initial_state(teams or {})
         self.state.rules = rules
         self._fa_index: dict[int, PlayerCard] = {card.id: card for card in self.state.free_agents}
@@ -170,13 +173,37 @@ class Engine:
             "data_path": self.data_path,
             "snapshot_id": self.snapshot_id,
             "statuses": statuses,
+            "workspace": self.workspace_root / str(team_id),
         }
 
     # ------------------------------------------------------------------ #
     # Draft
     # ------------------------------------------------------------------ #
 
+    def warm_up_bots(self) -> dict[str, float]:
+        """Appelle ``warm_up`` sur chaque bot juste avant le premier pick.
+
+        Un bot qui calcule ses projections au premier pick n'a pas 30 s pour le
+        faire : le warm-up a le même délai généreux qu'``update_model`` et
+        laisse ses caches dans son workspace pour le draft. Retourne les durées
+        par équipe (secondes).
+        """
+        timings: dict[str, float] = {}
+        for team_id, bot in self.bots.items():
+            warm_up = getattr(bot, "warm_up", None)
+            if warm_up is None:
+                continue
+            workspace = self.workspace_root / str(team_id)
+            workspace.mkdir(parents=True, exist_ok=True)
+            ctx = WarmUpContext(**self._ctx(team_id, self.rules.warm_up_timeout_s))
+            started = time.monotonic()
+            self.runner.call(warm_up, ctx, self.rules.warm_up_timeout_s, None)
+            timings[team_id] = round(time.monotonic() - started, 3)
+        self.warm_up_timings = timings
+        return timings
+
     def draft(self) -> None:
+        self.warm_up_bots()
         self.state.phase = "draft"
         order = list(self.state.teams)
         self.rng.shuffle(order)
@@ -995,7 +1022,6 @@ class Engine:
             workspace = self.workspace_root / team_id
             workspace.mkdir(parents=True, exist_ok=True)
             ctx = ModelUpdateContext(
-                workspace=workspace,
                 **self._ctx(team_id, self.rules.model_update_timeout_s),
             )
             self.runner.call(update, ctx, self.rules.model_update_timeout_s, None)
