@@ -236,6 +236,9 @@ def cmd_tick(args: argparse.Namespace) -> int:
         return 0
 
     until = date.fromisoformat(args.until) if args.until else None
+    if until and state.current_date and state.current_date >= until:
+        print(f"already processed through {state.current_date.isoformat()}")
+        return 0
     limit = 100000 if until else max(1, args.days)
     done = 0
     last: dict[str, Any] | None = None

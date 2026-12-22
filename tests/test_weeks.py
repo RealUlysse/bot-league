@@ -87,3 +87,34 @@ def test_slice_weeks_drops_the_played_part(tmp_path):
     assert len(results["week_results"]) == 1
     # The draft and first tick start after the skipped weeks.
     assert results["current_date"] >= weeks_before[1][0].isoformat()
+
+
+def test_tick_until_in_the_past_is_a_noop(tmp_path):
+    """`tick --until hier` sur un état déjà à jour ne doit pas avancer d'un jour."""
+    from bot_league.cli import main
+    from bot_league.store import LeagueStore
+
+    db = make_db(tmp_path / "facts.db")
+    data = load_season(db, "2025-26", "2024-25")
+    engine = Engine(
+        data=data,
+        rules=LeagueRules(roster={"C": 1, "D": 1, "G": 1, "BN": 1}, teams=2),
+        teams={"alpha": "Alpha", "beta": "Beta"},
+        bots={"alpha": NaiveBot(), "beta": NaiveBot()},
+        seed=5,
+        data_path=db,
+    )
+    path = tmp_path / "botleague.db"
+    store = LeagueStore(path)
+    store.set_meta("db", str(db))
+    store.set_meta("seed", 5)
+    store.save(engine.state)
+    engine.draft()
+    for _ in range(3):
+        engine.tick()
+    store.save(engine.state)
+    already = engine.state.current_date.isoformat()
+
+    assert main(["tick", "--league", str(path), "--until", already]) == 0
+    reloaded = LeagueStore(path).load()
+    assert reloaded.current_date.isoformat() == already
