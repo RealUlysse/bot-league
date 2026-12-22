@@ -216,6 +216,29 @@ Pages secondaires (hors navigation) : `/week/<n>`, `/day/<date>`, `/team/<id>`,
 
 Aucune écriture, aucun endpoint d'action. Recharge la page pour voir le dernier tick.
 
+### Export statique (sans `serve`)
+
+Pour servir le viewer depuis un hébergeur statique sans Python (petit VPS,
+nginx, mutualisé), exporter les pages en fichiers HTML/JSON à liens relatifs :
+
+```bash
+.venv/bin/bot-league export-static --league league.db --out site
+# écrit index.html, draft/index.html, draft/draft.json, players/, log/,
+# trades/, week/<n>/, day/<date>/, team/<id>/, managers/<équipe>/...
+```
+
+Pendant le draft, une boucle peut ne régénérer que la page et le JSON du draft
+quand `league.db` change (à lancer dans un service à côté du draft) :
+
+```bash
+.venv/bin/bot-league export-static --league league.db --out site \
+  --draft-only --interval 2
+```
+
+Le site peut ensuite être copié/synchronisé sur le serveur web (`rsync -az
+--delete site/ user@host:/path/`). Les liens sont relatifs : il fonctionne à la
+racine du domaine comme dans un sous-dossier.
+
 Les positions du roster viennent de `yahoo_players` (joueurs disponibles **et** repêchés,
 scrape `status=T` / `status=A`) quand le joueur y figure, sinon des rosters NHL
 (repli `F` -> `C/LW/RW`). Pour rafraîchir les positions disponibles :

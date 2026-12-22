@@ -22,6 +22,7 @@ from .notify import notify_moves, notify_week, webhook_url
 from .report import write_report
 from .rules import LeagueRules
 from .runner import SubprocessRunner
+from .static_export import export_static, watch_static
 from .store import LeagueStore
 
 # A player who only cloned this repo gets the facts via `fetch-data`, which
@@ -415,6 +416,23 @@ def cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_export_static(args: argparse.Namespace) -> int:
+    if args.interval and args.interval > 0:
+        try:
+            watch_static(
+                args.league,
+                args.out,
+                draft_only=args.draft_only,
+                interval=args.interval,
+            )
+        except KeyboardInterrupt:
+            pass
+        return 0
+    files = export_static(args.league, args.out, draft_only=args.draft_only)
+    print(f"static: {args.out} ({len(files)} fichiers)")
+    return 0
+
+
 def cmd_verify(args: argparse.Namespace) -> int:
     store = LeagueStore(args.league)
     state = store.load()
@@ -639,6 +657,24 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8000)
     serve.set_defaults(func=cmd_serve)
+
+    export = sub.add_parser(
+        "export-static", help="write the viewer as static HTML/JSON files"
+    )
+    export.add_argument("--league", default=DEFAULT_LEAGUE)
+    export.add_argument("--out", default="site")
+    export.add_argument(
+        "--draft-only",
+        action="store_true",
+        help="only write draft/index.html and draft/draft.json",
+    )
+    export.add_argument(
+        "--interval",
+        type=float,
+        default=0.0,
+        help="watch league.db and regenerate on change (seconds between checks)",
+    )
+    export.set_defaults(func=cmd_export_static)
 
     check = sub.add_parser(
         "check-bot", help="run a bot for a few days and report errors and timings"

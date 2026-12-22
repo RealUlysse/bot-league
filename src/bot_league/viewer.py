@@ -12,13 +12,14 @@ from __future__ import annotations
 import html
 import json
 import os
+import posixpath
 import re
 import sqlite3
 from datetime import date, datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 
 from .data import (
     PlayerInfo,
@@ -87,7 +88,14 @@ def _esc(value: Any) -> str:
     return html.escape(str(value))
 
 
-def _page(title: str, body: str) -> str:
+def _render_page(title: str, body: str, links: dict[str, str] | None = None) -> str:
+    links = links or {
+        "home": "/",
+        "draft": "/draft",
+        "managers": "/managers",
+        "players": "/players",
+        "log": "/log",
+    }
     return f"""<!doctype html>
 <html lang="fr"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -97,11 +105,11 @@ def _page(title: str, body: str) -> str:
 <header>
   <h1>Bot League</h1>
   <nav>
-    <a href="/">Classement</a>
-    <a href="/draft">Draft</a>
-    <a href="/managers">Managers</a>
-    <a href="/players">Joueurs</a>
-    <a href="/log">Journal</a>
+    <a href="{_esc(links['home'])}">Classement</a>
+    <a href="{_esc(links['draft'])}">Draft</a>
+    <a href="{_esc(links['managers'])}">Managers</a>
+    <a href="{_esc(links['players'])}">Joueurs</a>
+    <a href="{_esc(links['log'])}">Journal</a>
   </nav>
 </header>
 <main>{body}</main>
@@ -117,16 +125,84 @@ class Viewer:
         data_path: str | Path | None = None,
         bots: dict[str, str] | None = None,
         statuses: dict[int, str] | None = None,
+        static: bool = False,
     ):
         self.league_path = Path(league_path)
         self.players = players or {}
         self.data_path = Path(data_path) if data_path else None
         self.bots = bots or {}
         self.statuses = statuses
+        self.static = static
+        self._page_path = "index.html"
+        self._default_team: str | None = None
         self._data: SeasonData | None = None
         self._data_mtime: float | None = None
         self._start_week: int | None = None
         self._prior_stats: dict[str, dict[int, dict[str, float]]] = {}
+
+    # ------------------------------------------------------------------ #
+    # URLs (serveur dynamique ou export statique)
+    # ------------------------------------------------------------------ #
+
+    def _static_target(self, route: str, params: dict[str, Any]) -> str:
+        team = str(params.get("team") or self._default_team_id())
+        week = str(params.get("week") or "")
+        day = str(params.get("day") or "")
+        if route == "/":
+            return "index.html"
+        if route == "/draft":
+            return "draft/index.html"
+        if route == "/draft.json":
+            return "draft/draft.json"
+        if route == "/players":
+            return "players/index.html"
+        if route == "/trades":
+            return "trades/index.html"
+        if route == "/log":
+            return "log/index.html"
+        if route.startswith("/week/"):
+            return f"week/{route.split('/')[2]}/index.html"
+        if route.startswith("/day/"):
+            return f"day/{route.split('/')[2]}/index.html"
+        if route.startswith("/team/"):
+            return f"team/{route.split('/')[2]}/index.html"
+        if route == "/managers":
+            if week in ("", "0"):
+                return f"managers/{team}/index.html"
+            base = f"managers/{team}/week-{week}"
+            return f"{base}/{day}/index.html" if day else f"{base}/index.html"
+        raise ValueError(f"no static target for {route}")
+
+    def _default_team_id(self) -> str:
+        if self._default_team is None:
+            state = self.load()
+            ids = list(state.standings) or list(state.teams)
+            self._default_team = ids[0] if ids else ""
+        return self._default_team
+
+    def href(self, route: str, **params: Any) -> str:
+        """Lien vers une route ; relatif à la page en cours en mode statique."""
+        clean = {key: value for key, value in params.items() if value not in (None, "")}
+        if not self.static:
+            if not clean:
+                return route
+            return f"{route}?{urlencode(clean)}"
+        target = self._static_target(route, clean)
+        base = posixpath.dirname(self._page_path) or "."
+        return posixpath.relpath(target, base)
+
+    def _page(self, title: str, body: str) -> str:
+        return _render_page(
+            title,
+            body,
+            {
+                "home": self.href("/"),
+                "draft": self.href("/draft"),
+                "managers": self.href("/managers"),
+                "players": self.href("/players"),
+                "log": self.href("/log"),
+            },
+        )
 
     # ------------------------------------------------------------------ #
 
@@ -247,13 +323,16 @@ class Viewer:
         )
 
     def _manager_day_selector(self, team_id: str, week: int, day, days) -> str:
-        base = f"/managers?team={team_id}&week={week}"
+        total_url = self.href("/managers", team=team_id, week=week)
         total_style = ' style="font-weight:bold"' if day is None else ""
-        links = [f'<a href="{base}"{total_style}>Total</a>']
+        links = [f'<a href="{_esc(total_url)}"{total_style}>Total</a>']
         for current in days:
             style = ' style="font-weight:bold"' if day == current else ""
+            day_url = self.href(
+                "/managers", team=team_id, week=week, day=current.isoformat()
+            )
             links.append(
-                f'<a href="{base}&day={current}"{style}>{FR_DAYS[current.weekday()]} {current.day}</a>'
+                f'<a href="{_esc(day_url)}"{style}>{FR_DAYS[current.weekday()]} {current.day}</a>'
             )
         return "<p>Jour : " + " · ".join(links) + "</p>"
 
@@ -540,7 +619,10 @@ setInterval(refresh, 1500);
 refresh();
 </script>
 """
-        return _page("Draft", body)
+        body = body.replace(
+            'fetch("/draft.json"', f'fetch("{self.href("/draft.json")}"'
+        )
+        return self._page("Draft", body)
 
     def _weeks_played(self, state: LeagueState) -> int:
         per_week = max(1, len(state.teams) // 2)
@@ -581,9 +663,10 @@ refresh();
         for rank, team_id in enumerate(state.standings, start=1):
             team = state.teams[team_id]
             w, l, t = team.record
+            team_url = _esc(self.href("/managers", team=team_id))
             rows.append(
                 f"<tr><td>{rank}</td>"
-                f"<td><a href=\"/managers?team={_esc(team_id)}\">{_esc(team.name)}</a></td>"
+                f"<td><a href=\"{team_url}\">{_esc(team.name)}</a></td>"
                 f"<td>{w}-{l}-{t}</td>"
                 f"<td>{team.points_for:.1f}</td>"
                 f"<td>{self._running_points(state, team):.1f}</td></tr>"
@@ -592,10 +675,12 @@ refresh();
         matchups = []
         for team_a, team_b in state.matchups:
             a, b = state.teams[team_a], state.teams[team_b]
+            url_a = _esc(self.href("/managers", team=team_a, week=week))
+            url_b = _esc(self.href("/managers", team=team_b, week=week))
             matchups.append(
-                f"<tr><td><a href=\"/managers?team={_esc(team_a)}&week={week}\">{_esc(a.name)}</a></td>"
+                f"<tr><td><a href=\"{url_a}\">{_esc(a.name)}</a></td>"
                 f"<td>{self._running_points(state, a):.1f}</td>"
-                f"<td><a href=\"/managers?team={_esc(team_b)}&week={week}\">{_esc(b.name)}</a></td>"
+                f"<td><a href=\"{url_b}\">{_esc(b.name)}</a></td>"
                 f"<td>{self._running_points(state, b):.1f}</td></tr>"
             )
 
@@ -628,16 +713,20 @@ refresh();
                     f"<h2>Mouvements du jour — {_esc(state.current_date)}</h2>"
                     '<p class="muted">aucun move aujourd\'hui.</p>'
                 )
-        links = " ".join(f'<a href="/week/{w}">{w}</a>' for w in range(1, weeks + 1))
+        links = " ".join(
+            f'<a href="{_esc(self.href(f"/week/{w}"))}">{w}</a>'
+            for w in range(1, weeks + 1)
+        )
         body += f"<h2>Historique</h2><p>Semaines : {links}</p>"
         if state.current_date:
-            body += f'<p><a href="/day/{state.current_date}">Voir le jour {state.current_date}</a></p>'
-        return _page("Classement", body)
+            day_url = _esc(self.href(f"/day/{state.current_date}"))
+            body += f'<p><a href="{day_url}">Voir le jour {state.current_date}</a></p>'
+        return self._page("Classement", body)
 
     def players_page(self) -> str:
         state = self.load()
         if self.data_path is None:
-            return _page("Joueurs", '<p class="muted">données indisponibles</p>')
+            return self._page("Joueurs", '<p class="muted">données indisponibles</p>')
         until = state.current_date or date.max
         until_iso = until.isoformat()
         scoring = state.rules.scoring
@@ -700,7 +789,7 @@ q.addEventListener('input', () => {
             f"<tbody>{''.join(rows)}</tbody></table>"
             + script
         )
-        return _page("Joueurs", body)
+        return self._page("Joueurs", body)
 
     def managers(
         self,
@@ -734,20 +823,27 @@ q.addEventListener('input', () => {
                 selected_day = candidate
 
         team_options = "".join(
-            f'<option value="{_esc(tid)}"{" selected" if tid == team_id else ""}>'
+            f'<option value="{_esc(self.href("/managers", team=tid))}"'
+            f'{" selected" if tid == team_id else ""}>'
             f"{_esc(state.teams[tid].name)}</option>"
             for tid in team_ids
         )
-        week_options = '<option value="">Saison (total)</option>' + "".join(
-            f'<option value="{index}"{" selected" if selected_week == index else ""}>'
-            f"Semaine {index}</option>"
-            for index in range(1, weeks + 1)
+        season_url = _esc(self.href("/managers", team=team_id))
+        week_options = (
+            f'<option value="{season_url}"'
+            f'{" selected" if selected_week is None else ""}>Saison (total)</option>'
+            + "".join(
+                f'<option value="{_esc(self.href("/managers", team=team_id, week=index))}"'
+                f'{" selected" if selected_week == index else ""}>Semaine {index}</option>'
+                for index in range(1, weeks + 1)
+            )
         )
         selects = (
             '<p><label>Manager '
-            f'<select onchange="location.href=\'/managers?team=\'+this.value">{team_options}</select></label> '
+            '<select onchange="location.href=this.value">'
+            f"{team_options}</select></label> "
             '<label>Période '
-            f'<select onchange="location.href=\'/managers?team={_esc(team_id)}&week=\'+this.value">'
+            '<select onchange="location.href=this.value">'
             f"{week_options}</select></label></p>"
         )
 
@@ -838,17 +934,19 @@ q.addEventListener('input', () => {
 {period_label}
 {content}
 """
-        return _page(team.name, body)
+        return self._page(team.name, body)
 
     def week(self, number: int) -> str:
         state = self.load()
         data = self.season_data(state.season)
         results = [r for r in state.week_results if r["week"] == number]
         rows = "".join(
-            f"<tr><td><a href=\"/managers?team={_esc(r['team_a'])}&week={number}\">"
+            f"<tr><td><a href=\""
+            f"{_esc(self.href('/managers', team=r['team_a'], week=number))}\">"
             f"{_esc(state.teams[r['team_a']].name)}</a></td>"
             f"<td>{r['fp_a']:.1f}</td>"
-            f"<td><a href=\"/managers?team={_esc(r['team_b'])}&week={number}\">"
+            f"<td><a href=\""
+            f"{_esc(self.href('/managers', team=r['team_b'], week=number))}\">"
             f"{_esc(state.teams[r['team_b']].name)}</a></td>"
             f"<td>{r['fp_b']:.1f}</td></tr>"
             for r in results
@@ -861,9 +959,15 @@ q.addEventListener('input', () => {
 
         navigation = []
         if number > 1:
-            navigation.append(f'<a href="/week/{number - 1}">← semaine {number - 1}</a>')
+            navigation.append(
+                f'<a href="{_esc(self.href(f"/week/{number - 1}"))}">'
+                f"← semaine {number - 1}</a>"
+            )
         if data is not None and number < len(data.weeks):
-            navigation.append(f'<a href="/week/{number + 1}">semaine {number + 1} →</a>')
+            navigation.append(
+                f'<a href="{_esc(self.href(f"/week/{number + 1}"))}">'
+                f"semaine {number + 1} →</a>"
+            )
 
         body = f"<h2>Semaine {number}</h2>{period_label}"
         body += "<p>" + " · ".join(navigation) + "</p>" if navigation else ""
@@ -874,7 +978,7 @@ q.addEventListener('input', () => {
             )
         else:
             body += "<p class=\"muted\">Semaine non jouée.</p>"
-        return _page(f"Semaine {number}", body)
+        return self._page(f"Semaine {number}", body)
 
     def day(self, value: str) -> str:
         state = self.load()
@@ -894,14 +998,15 @@ q.addEventListener('input', () => {
             lineup = lineups.get((week, team_id), {})
             period = day_period(data, state.rules.scoring, lineup, day)
             blocks.append(
-                f"<h3><a href=\"/managers?team={_esc(team_id)}&week={week}&day={day}\">"
+                f"<h3><a href=\""
+                f"{_esc(self.href('/managers', team=team_id, week=week, day=str(day)))}\">"
                 f"{_esc(team.name)}</a> — {period.score:.1f} FP</h3>"
                 + self._slot_table(
                     period, average=False, season=state.season, day=day
                 )
             )
         body = f"<h2>{day}</h2><p class=\"muted\">semaine {week}</p>" + "".join(blocks)
-        return _page(str(day), body)
+        return self._page(str(day), body)
 
     def team(self, team_id: str) -> str:
         state = self.load()
@@ -940,7 +1045,7 @@ q.addEventListener('input', () => {
 <table><tr><th>Sens</th><th>Joueur</th></tr>
 {pending or '<tr><td colspan="2" class="muted">rien</td></tr>'}</table>
 """
-        return _page(team.name, body)
+        return self._page(team.name, body)
 
     def _roster_table(self, state, data, slots) -> str:
         header = (
@@ -1078,7 +1183,7 @@ q.addEventListener('input', () => {
             "<th>À</th><th>Reçoit</th><th>Statut</th></tr>"
             f"{''.join(rows) or empty}</table>"
         )
-        return _page("Trades", body)
+        return self._page("Trades", body)
 
     def log(self) -> str:
         state = self.load()
@@ -1091,11 +1196,11 @@ q.addEventListener('input', () => {
             for item in self.logs(300)
         )
         body = (
-            '<p><a href="/trades">Historique des trades</a></p>'
+            f'<p><a href="{_esc(self.href("/trades"))}">Historique des trades</a></p>'
             "<h2>Journal</h2><table><tr><th>Horodatage</th><th>Sem.</th><th>Événement</th>"
             f"<th>Équipe</th><th>Statut</th><th>Détail</th></tr>{rows}</table>"
         )
-        return _page("Journal", body)
+        return self._page("Journal", body)
 
     @staticmethod
     def _status_label(item: dict[str, Any]) -> str:
@@ -1250,11 +1355,11 @@ def _make_handler(viewer: Viewer):
                     return self._send(200, viewer.team(path.split("/")[2]))
                 if path == "/favicon.ico":
                     return self._send(204)
-                return self._send(404, _page("404", "<p>Page inconnue.</p>"))
+                return self._send(404, _render_page("404", "<p>Page inconnue.</p>"))
             except KeyError:
-                return self._send(404, _page("404", "<p>Équipe inconnue.</p>"))
+                return self._send(404, _render_page("404", "<p>Équipe inconnue.</p>"))
             except (ValueError, RuntimeError) as exc:
-                return self._send(500, _page("Erreur", f"<p>{_esc(exc)}</p>"))
+                return self._send(500, _render_page("Erreur", f"<p>{_esc(exc)}</p>"))
 
     return Handler
 
